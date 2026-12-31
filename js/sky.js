@@ -1,6 +1,7 @@
 // 背景の3D宇宙。
 // ページ内の [data-shot="ショット名"] が画面中央に来ると、カメラがそのショットへ飛びます。
 // 置いてあるもの：地球 / 地層と鉱物の浮島＋天体ドーム / 缶サット / Windows 98機 / プリズム / 十二面体投影機 / M45
+// 地球は earth.js、星空は starfield.js、「松本の空」は observe.js、画面の部品（引出線と操作盤）は stage.js。
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -9,15 +10,24 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createStarfield } from './starfield.js';
+import { createEarth, EARTH_R } from './earth.js';
+import { createObserve } from './observe.js';
+import { createStage } from './stage.js';
+import { MATSUMOTO } from './astro.js';
+import { spectrumStrip, LMIN, LMAX } from './spectro.js';
 
 const DEG = Math.PI / 180;
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const rand = (a = 1, b = 0) => b + Math.random() * (a - b);
+const clamp = THREE.MathUtils.clamp;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-const SUN = V(0.75, 0.3, 0.45).normalize();
+// 模型を照らす光。地球の太陽は黄道面（水平面）に置いて、地軸の傾きをそのまま見せる
+const SUN = V(0.75, 0.36, 0.45).normalize();
+const EARTH_SUN = V(0.857, 0, 0.515).normalize();
 const M45_DIR = V(-0.35, 0.5, -0.8).normalize();
-const EARTH_R = 10;
 
 // ---------- 置き場所 ----------
 const ISLAND = V(40, 4, 26);
@@ -35,17 +45,19 @@ const STATIONS = {
 };
 
 // c: 注視する置き場所 / d: 距離 / az, el: 方位と仰角(度) / sx, sy: 画面内での寄せ(-1〜1)
+// fov: 画角（省略時 40、縦長画面 52） / limb: 松本の上空から北を見る
 // 縦長画面では sx を 0 にして少し引きます（m で個別に上書き可）
 const SHOTS = {
     // トップのツアー
-    'earth-hero': { c: 'earth', d: 33, az: -28, el: 10, sx: 0.62, sy: -0.3, m: { d: 40, sx: 0.3, sy: 0.35 } },
+    'earth-hero': { c: 'earth', d: 33, az: -28, el: 10, sx: 0.62, sy: -0.3, m: { d: 42, sx: 0.36, sy: 0.42 } },
     'earth-rise': { c: 'earth', d: 30, az: 4, el: 20, sx: 0, sy: -0.8, m: { d: 38, sy: -0.6 } },
     'earth-limb': { limb: true },
     'strata': { c: 'strata', d: 13, az: -35, el: -14, sx: 0.42 },
     'dome': { c: 'dome', d: 8.5, az: 30, el: 18, sx: -0.42 },
-    'cansat': { c: 'chute', d: 10.5, az: -20, el: 6, sx: 0.42 },
+    'cansat': { c: 'chute', d: 10.5, az: -20, el: 6, sx: 0.42, m: { d: 14.5, sy: 0.14 } },
     'crt': { c: 'crt', d: 9, az: 22, el: 10, sx: -0.38 },
-    'm45': { sky: M45_DIR, pos: [-30, 40, 62], sx: 0.5 },
+    // M45 は実寸（満月の3倍ほど）で置いてあるので、望遠にして寄る
+    'm45': { sky: M45_DIR, pos: [-30, 40, 62], fov: 2.5, sx: 0.38, sy: 0.02, m: { fov: 5, sy: 0.42 } },
     'far': { c: 'earth', d: 82, az: -50, el: 28, sx: 0, sy: 0.25 },
     // 下層ページ（読みもの左・3D右）
     'dome-hero': { c: 'dome', d: 12, az: 40, el: 12, sx: 0.5 },
@@ -58,12 +70,12 @@ const SHOTS = {
     'scope-r': { c: 'dome', d: 7, az: -30, el: 30, sx: 0.5 },
     'crt-r': { c: 'crt', d: 8, az: -16, el: 8, sx: 0.5 },
     'crt-close': { c: 'crt', d: 5.5, az: 14, el: 16, sx: 0.5 },
-    'prism-r': { c: 'prism', d: 10, az: 0, el: 6, sx: 0.45 },
-    'cansat-hero': { c: 'chute', d: 11.5, az: -15, el: 5, sx: 0.5 },
+    'prism-r': { c: 'prism', d: 11.5, az: 0, el: 6, sx: 0.5, sy: 0.12 },
+    'cansat-hero': { c: 'chute', d: 11.5, az: -15, el: 5, sx: 0.5, m: { d: 15, sx: -0.1, sy: 0.12 } },
     'cansat-a': { c: 'cansat', d: 6.2, az: 40, el: 22, sx: 0.5 },
     'cansat-b': { c: 'cansat', d: 5.6, az: -52, el: -12, sx: 0.5 },
     'cansat-c': { c: 'cansat', d: 7.4, az: 10, el: 36, sx: 0.5 },
-    'm45-r': { sky: M45_DIR, pos: [-30, 40, 62], sx: 0.5 },
+    'm45-r': { sky: M45_DIR, pos: [-30, 40, 62], fov: 2.8, sx: 0.5, m: { fov: 4.2, sy: 0.42 } },
     'projector-hero': { c: 'projector', d: 11, az: -20, el: 4, sx: 0.5 },
     'projector-r': { c: 'projector', d: 6.5, az: 24, el: 16, sx: 0.5 },
 };
@@ -77,7 +89,7 @@ function start() {
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
-    renderer.setClearColor(0x020309, 1);
+    renderer.setClearColor(new THREE.Color().setRGB(0.0007, 0.0011, 0.0028), 1);
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 2500);
@@ -86,25 +98,36 @@ function start() {
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environmentIntensity = 0.32;
 
-    const sun = new THREE.DirectionalLight(0xfff3df, 2.9);
-    sun.position.copy(SUN).multiplyScalar(100);
-    scene.add(sun, new THREE.HemisphereLight(0x8fb4ff, 0x05060c, 0.4));
-
-    // 解像度：PCは実ピクセル等倍（低DPIでは1.25倍で描いて縮小）、MSAAつき
     const coarse = matchMedia('(pointer: coarse)').matches;
-    const baseDpr = coarse ? Math.min(devicePixelRatio || 1, 1.75) : Math.min(Math.max(devicePixelRatio || 1, 1.25), 2);
-    let dpr = baseDpr;
+    const sun = new THREE.DirectionalLight(0xfff3df, 3.1);
+    sun.castShadow = true;
+    sun.shadow.mapSize.setScalar(coarse ? 1024 : 2048);
+    Object.assign(sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: 1, far: 60 });
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.025;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    scene.add(sun, sun.target, new THREE.HemisphereLight(0x8fb4ff, 0x05060c, 0.4));
+
+    // 解像度：端末の実ピクセルで描く（低DPIでは1.25倍で描いて縮小）。スマホは2倍から始めて、余裕があれば上げる
+    const native = devicePixelRatio || 1;
+    const levels = coarse
+        ? [...new Set([Math.min(native, 3), Math.min(native, 2.5), Math.min(native, 2), 1.5, 1.15])]
+        : [Math.min(Math.max(native, 1.25), 2), Math.max(1, Math.min(native, 2) * 0.82), Math.max(0.9, Math.min(native, 2) * 0.66), 0.85];
+    const high = !coarse && renderer.capabilities.maxTextureSize >= 8192;
+    let level = coarse ? Math.max(0, levels.findIndex((v) => v <= 2)) : 0;
+    let dpr = levels[level];
     const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: coarse ? 2 : 4 });
     const composer = new EffectComposer(renderer, target);
     composer.addPass(new RenderPass(scene, camera));
-    const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.5, 0.7, 1.0);
+    const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.34, 0.4, 1.0);
     composer.addPass(bloom);
     composer.addPass(new OutputPass());
 
     // 時間で動くものはここに登録する
     const tickers = [];
     const uTime = { value: 0 };
-    const earthOct = { value: 7 };
     const G_NOISE = /* glsl */`
         float gHash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
         float gNoise(vec3 x){
@@ -120,63 +143,69 @@ function start() {
 
     // ---------- 星空（カメラに追従＝無限遠） ----------
     const sky = new THREE.Group();
-    scene.add(sky);
-    const glowTex = makeGlowTexture(false);
-    const sparkTex = makeGlowTexture(true);
-    const starMat = makeStars(sky);
-    makeSkyGlow(sky, glowTex, sparkTex);
+    const world = new THREE.Group();
+    scene.add(sky, world);
+    const glowTex = makeGlowTexture();
+    const starfield = createStarfield({ uTime, reduce });
+    starfield.orientTour(M45_DIR, 0.5);
+    starfield.setGlow(0.13, 0);
+    starfield.uniforms.uDeep.value = 0.9;
+    sky.add(starfield.group);
+    const sunGlow = sprite(glowTex, new THREE.Color(3.4, 3.0, 2.4), 230);
+    sunGlow.position.copy(EARTH_SUN).multiplyScalar(880);
+    sky.add(sunGlow);
     const meteors = makeMeteors(sky);
 
     // ---------- 天体と模型 ----------
-    const earth = makeEarth();
-    scene.add(earth);
+    const planet = createEarth({ uTime, noise: G_NOISE, sun: EARTH_SUN, high, reduce });
+    world.add(planet.group);
 
-    const island = makeIsland();
-    island.position.copy(STATIONS.island);
-    scene.add(island);
-    tickers.push((t) => { island.position.y = STATIONS.island.y + Math.sin(t * 0.5) * 0.12; });
-
-    const cansat = makeCanSat();
-    cansat.position.copy(STATIONS.cansat);
-    scene.add(cansat);
-
-    const crt = makeCRT();
-    crt.position.copy(STATIONS.crt);
-    scene.add(crt);
-
-    const prism = makePrism();
-    prism.position.copy(STATIONS.prism);
-    scene.add(prism);
-
-    const projector = makeProjector();
-    projector.position.copy(STATIONS.projector);
-    scene.add(projector);
+    // 模型はそれぞれ台（pivot）に載せ、手で回すぶんは台のほうを動かす
+    const rigs = {};
+    function mount(name, model, at) {
+        const pivot = new THREE.Group();
+        pivot.position.copy(at);
+        model.position.set(0, 0, 0);
+        pivot.add(model);
+        world.add(pivot);
+        rigs[name] = { pivot, model, at, yaw: 0, pitch: 0, vy: 0, vp: 0, hold: false, idle: 9, tilt: 0.55 };
+        model.traverse((o) => {
+            if (!o.isMesh || o.material.transparent || o.material.isShaderMaterial || o.material.isMeshBasicMaterial) return;
+            o.receiveShadow = true;
+            o.castShadow = !o.userData.noShadow;
+        });
+        return model;
+    }
+    const island = mount('island', makeIsland(), STATIONS.island);
+    tickers.push((t) => { rigs.island.pivot.position.y = STATIONS.island.y + Math.sin(t * 0.5) * 0.12; });
+    const cansat = mount('cansat', makeCanSat(), STATIONS.cansat);
+    const crt = mount('crt', makeCRT(), STATIONS.crt);
+    const prism = mount('prism', makePrism(), STATIONS.prism);
+    const projector = mount('projector', makeProjector(), STATIONS.projector);
+    rigs.prism.apply = (r) => { r.pivot.rotation.set(0.12, 0.16, 0); };
+    rigs.earth = planet.user;
+    rigs.dome = { ...island.userData.dome, yaw: 0, pitch: 0, vy: 0, vp: 0, hold: false, idle: 9, tilt: 0 };
 
     // ---------- カメラワーク ----------
+    const home = { island: 'island', strata: 'island', crystal: 'island', dome: 'island', cansat: 'cansat', chute: 'cansat', crt: 'crt', prism: 'prism', projector: 'projector' };
     const poses = {};
     let keys = [];
     const camPos = V(0, 0, 40), camLook = V(0, 0, 0);
-    const wantPos = V(), wantLook = V();
+    const wantPos = V(), wantLook = V(), wantUp = V(0, 1, 0), camUp = V(0, 1, 0);
+    let camFov = 40, wantFov = 40, focus = 'earth-hero', settle = 0, override = null;
+    const ll = V(), lu = V();
     const pointer = { x: 0, y: 0, sx: 0, sy: 0 };
     let first = true;
 
     function buildPoses() {
         const portrait = camera.aspect < 0.85;
-        const tanV = Math.tan(camera.fov * DEG / 2);
-        const tanH = tanV * camera.aspect;
         const up = V(0, 1, 0);
         for (const [name, raw] of Object.entries(SHOTS)) {
-            const s = portrait ? { ...raw, sx: 0, sy: 0.3, d: raw.d * 1.25, ...raw.m } : raw;
+            const s = portrait ? { ...raw, sx: 0, sy: 0.36, d: raw.d * 1.32, ...raw.m } : raw;
+            const fov = s.fov || camera.userData.base;
+            const tanV = Math.tan(fov * DEG / 2), tanH = tanV * camera.aspect;
             let pos, c;
-            if (s.limb) {
-                // 昼側の地表すれすれを飛ぶ
-                // （北向きに飛ぶと地平線が水平になる）
-                const dir = sph(52, 26);
-                pos = dir.clone().multiplyScalar(EARTH_R + 2.6);
-                const fwd = sph(52, 27).sub(dir).normalize();
-                poses[name] = { pos, look: pos.clone().addScaledVector(fwd, 9).addScaledVector(dir, portrait ? -8.5 : -10) };
-                continue;
-            }
+            if (s.limb) { poses[name] = { limb: true, portrait, fov: camera.userData.base, pos: V(), look: V(), up: V(0, 1, 0) }; continue; }
             if (s.sky) {
                 pos = V(...s.pos);
                 c = pos.clone().addScaledVector(s.sky, 300);
@@ -192,8 +221,17 @@ function start() {
             const look = c.clone()
                 .addScaledVector(right, -(s.sx || 0) * dist * tanH)
                 .addScaledVector(upv, -(s.sy || 0) * dist * tanV);
-            poses[name] = { pos, look };
+            poses[name] = { pos, look, fov, up: V(0, 1, 0) };
         }
+    }
+    // 日本の南の上空から、松本ごしに北を見る。地球は「いま」の向きなので、毎回計算する
+    function solveLimb(p) {
+        const k = p.portrait;
+        planet.dirOf(k ? 14 : 17, k ? MATSUMOTO.lon : 139.5, lu);
+        p.pos.copy(lu).multiplyScalar(EARTH_R + (k ? 3.6 : 2.5));
+        p.up.copy(lu);
+        planet.dirOf(k ? 24 : 39, k ? MATSUMOTO.lon : 143.5, ll);
+        p.look.copy(ll).multiplyScalar(EARTH_R * (k ? 0.985 : 1.0));
     }
 
     function measure() {
@@ -213,6 +251,9 @@ function start() {
         // 画面より低いヒーローでも、スクロール0ではそのショットに居る
         if (keys.length) keys[0].y = Math.max(keys[0].y, 0);
         if (!keys.length) keys.push({ y: 0, shot: 'earth-hero' });
+        // このページで訪れない展示物は描かない（遠景に写り込ませない）
+        const used = new Set(keys.map((q) => home[SHOTS[q.shot].c]));
+        for (const n of ['cansat', 'crt', 'prism', 'projector']) rigs[n].pivot.visible = used.has(n) || (override && home[SHOTS[override.shot].c] === n) || false;
     }
 
     function wanted() {
@@ -221,13 +262,22 @@ function start() {
         while (i < keys.length - 2 && y > keys[i + 1].y) i++;
         const a = keys[i], b = keys[Math.min(i + 1, keys.length - 1)];
         const span = Math.max(1, b.y - a.y);
-        let e = THREE.MathUtils.clamp((y - a.y) / span, 0, 1);
+        let e = clamp((y - a.y) / span, 0, 1);
         e = e * e * e * (e * (e * 6 - 15) + 10);
-        const pa = poses[a.shot], pb = poses[b.shot];
+        if (override && Math.abs(y - override.y) > innerHeight * 0.45) override = null;
+        const pa = poses[override ? override.shot : a.shot], pb = poses[override ? override.shot : b.shot];
+        if (pa.limb) solveLimb(pa);
+        if (pb.limb && pb !== pa) solveLimb(pb);
         wantPos.lerpVectors(pa.pos, pb.pos, e);
         wantLook.lerpVectors(pa.look, pb.look, e);
+        wantUp.lerpVectors(pa.up, pb.up, e).normalize();
+        // 望遠のショットには、着く直前にぐっと寄り、離れるときは先に引く
+        const z = pa.fov === pb.fov ? e : pa.fov < pb.fov ? smooth(0, 0.45, e) : smooth(0.55, 1, e);
+        wantFov = Math.exp(THREE.MathUtils.lerp(Math.log(pa.fov), Math.log(pb.fov), z));
+        focus = override ? override.shot : e < 0.5 ? a.shot : b.shot;
+        settle = override ? 1 : Math.abs(e - 0.5) * 2;
         // 地球をすり抜けない
-        if (wantPos.length() < EARTH_R + 2.4) wantPos.setLength(EARTH_R + 2.4);
+        if (wantPos.length() < EARTH_R + 1.6) wantPos.setLength(EARTH_R + 1.6);
     }
 
     // 描画する大きさ。タッチ端末ではブラウザのツールバーが出入りするたびに高さが変わるので、
@@ -244,18 +294,25 @@ function start() {
         const w = viewW, h = viewH;
         canvas.style.height = `${h}px`;
         camera.aspect = w / h;
-        camera.fov = camera.aspect < 0.85 ? 52 : 40;
+        camera.userData.base = camera.aspect < 0.85 ? 52 : 40;
         camera.updateProjectionMatrix();
         renderer.setPixelRatio(dpr);
         renderer.setSize(w, h, false);
         composer.setPixelRatio(dpr);
         composer.setSize(w, h);
-        starMat.uniforms.uDpr.value = dpr;
+        starfield.uniforms.uDpr.value = dpr;
         buildPoses();
         measure();
+        observe?.resize();
     }
+    let observe = null;
     viewport();
     resize();
+    observe = createObserve({ camera, starfield, reduce, onChange: (on) => { world.visible = sunGlow.visible = !on; first = true; } });
+    scene.add(observe.root);
+    const stage = createStage({ camera, rigs, world, observe, starfield, planet, reduce, coarse, canvas,
+        parts: { island: island.userData, cansat: cansat.userData, crt: crt.userData, prism: prism.userData },
+        go(shot) { override = { shot, y: scrollY }; measure(); } });
     const onResize = () => { if (viewport()) resize(); else measure(); };
     addEventListener('resize', onResize);
     addEventListener('load', measure);
@@ -268,15 +325,70 @@ function start() {
     // ---------- ループ ----------
     const clock = new THREE.Clock();
     const tmpR = V(), tmpU = V(), tmpF = V();
-    let frames = 0, quality = 0, warm = false, accT = 0, accN = 0;
+    let frames = 0, slow = 0, accT = 0, accN = 0, calm = 0, ceiling = -1, retry = 1200, limit = 0.027, before = null;
 
-    // 重い端末では一気に落とさず、解像度を少しずつ下げる（最終段でブルームと細部ノイズも省く）
-    function setQuality(q) {
-        quality = q;
-        dpr = [baseDpr, Math.max(1, baseDpr * 0.8), Math.max(1, baseDpr * 0.62), 1][q];
-        bloom.enabled = q < 3;
-        earthOct.value = q < 3 ? 7 : 5;
+    // 描画が重ければ解像度を一段下げ、余裕が続けば一段戻す。戻してまた重くなったら、次に試すまでの間をのばす
+    function setLevel(n) {
+        level = n;
+        dpr = levels[level];
+        const last = level === levels.length - 1, m = planet.surface;
+        bloom.enabled = !last;
+        if (last === 'DETAIL' in m.defines) { if (last) delete m.defines.DETAIL; else m.defines.DETAIL = 1; m.needsUpdate = true; }
         resize();
+        accT = accN = calm = 0;
+        slow = -20;
+    }
+    function pace(raw) {
+        if (document.hidden || raw > 0.25) return;
+        if (slow < 0) { slow++; return; }
+        accT += raw;
+        if (++accN < 40) return;
+        const avg = accT / accN;
+        accT = accN = 0;
+        // いちばん下げても 30fps のまま変わらないなら、重いのではなく省電力などで抑えられている。元の解像度に戻す
+        if (before !== null && level === levels.length - 1) {
+            const b = before;
+            before = null;
+            const capped = (v) => v > 0.031 && v < 0.036;
+            if (limit < 0.03 && capped(avg) && capped(b.avg)) { limit = 0.04; setLevel(b.level); return; }
+        }
+        if (avg > limit && level < levels.length - 1) {
+            if (calm < 6 && frames > 400) { ceiling = level + 1; retry *= 2; }
+            if (before === null) before = { level, avg };
+            setLevel(level + 1);
+        } else if (avg < limit * 0.69 && level > 0) {
+            if (++calm * 40 > (level <= ceiling ? retry : 200)) { before = null; setLevel(level - 1); }
+        } else if (avg < limit * 0.69) calm++;
+    }
+
+    // いまのショットの主役（模型）に影の範囲を合わせる
+    let shadowTick = 0;
+    function castShadows() {
+        const rig = rigs[home[SHOTS[focus]?.c]];
+        if (!rig || (coarse && shadowTick++ % 2)) return;
+        sun.target.position.copy(rig.pivot.position);
+        sun.position.copy(rig.pivot.position).addScaledVector(SUN, 30);
+        renderer.shadowMap.needsUpdate = true;
+    }
+
+    // 手で回した台：離すと惰性で回り、しばらくすると元の向きへ
+    function spinRigs(dt, station) {
+        for (const [name, r] of Object.entries(rigs)) {
+            if (name === 'earth' || name === 'cansat') continue;
+            if (!r.hold) {
+                r.idle += dt;
+                r.yaw += r.vy * dt; r.pitch += r.vp * dt;
+                const f = Math.exp(-dt * 2.2);
+                r.vy *= f; r.vp *= f;
+                if (r.idle > 6 || station !== name) {
+                    r.yaw = Math.atan2(Math.sin(r.yaw), Math.cos(r.yaw));
+                    const k = 1 - Math.exp(-dt * 1.4);
+                    r.yaw -= r.yaw * k; r.pitch -= r.pitch * k;
+                }
+            }
+            r.pitch = clamp(r.pitch, -r.tilt, r.tilt);
+            if (r.apply) r.apply(r); else r.pivot.rotation.set(r.pitch, r.yaw, 0);
+        }
     }
 
     function loop() {
@@ -288,48 +400,66 @@ function start() {
         const t = reduce ? 8 : clock.elapsedTime;
         uTime.value = t;
 
+        if (observe.active) {
+            observe.update(dt);
+            sky.position.set(0, 0, 0);
+            if (!reduce) meteors.update(dt, camera);
+            composer.render(dt);
+            pace(raw);
+            return;
+        }
+
         wanted();
-        const k = first || reduce ? 1 : 1 - Math.exp(-dt * 3.2);
+        const k = first || reduce ? 1 : 1 - Math.exp(-dt * 3.4);
         camPos.lerp(wantPos, k);
         camLook.lerp(wantLook, k);
-        if (camPos.length() < EARTH_R + 2.2) camPos.setLength(EARTH_R + 2.2);
+        camUp.lerp(wantUp, k).normalize();
+        camFov = Math.exp(THREE.MathUtils.lerp(Math.log(camFov), Math.log(wantFov), k));
+        if (camPos.length() < EARTH_R + 1.5) camPos.setLength(EARTH_R + 1.5);
         first = false;
+        const near = camPos.distanceTo(wantPos) < 1.2 && Math.abs(camFov / wantFov - 1) < 0.25;
 
-        // ポインタと呼吸でわずかに揺らす
+        // ポインタと呼吸でわずかに揺らす（つかんでいるあいだは止める）
         pointer.sx += (pointer.x - pointer.sx) * Math.min(1, dt * 2.5);
         pointer.sy += (pointer.y - pointer.sy) * Math.min(1, dt * 2.5);
         tmpF.copy(camLook).sub(camPos);
         const dist = tmpF.length();
         tmpF.normalize();
-        tmpR.copy(tmpF).cross(camera.up).normalize();
+        tmpR.copy(tmpF).cross(camUp).normalize();
         tmpU.copy(tmpR).cross(tmpF);
-        const sway = reduce ? 0 : Math.min(dist, 40) * 0.035;
+        const sway = reduce ? 0 : Math.min(dist, 40) * 0.028 * Math.min(1, camFov / 40);
         camera.position.copy(camPos)
             .addScaledVector(tmpR, (pointer.sx + Math.sin(t * 0.21) * 0.35) * sway)
             .addScaledVector(tmpU, (-pointer.sy + Math.cos(t * 0.17) * 0.35) * sway);
+        camera.fov = camFov;
+        camera.up.copy(camUp);
         camera.lookAt(camLook);
+        camera.updateProjectionMatrix();
+        camera.updateMatrixWorld();
+
+        // 望遠では暗い星と散光星雲まで見せる
+        const tele = Math.log2(camera.userData.base / camFov);
+        starfield.uniforms.uDeep.value = 0.9 + tele * 0.8;
+        starfield.uniforms.uBig.value = 1 + tele * 0.55;
+        starfield.setGlow(0.13 / (1 + tele), clamp(tele / 3, 0, 1) * 0.34);
 
         sky.position.copy(camera.position);
-        if (!reduce) {
-            for (const fn of tickers) fn(t, dt);
-            meteors.update(dt, camera);
-        }
+        const station = SHOTS[focus]?.c === 'dome' ? 'dome' : home[SHOTS[focus]?.c] || (SHOTS[focus]?.sky ? 'm45' : 'earth');
+        planet.update(dt, SHOTS[focus]?.limb || station !== 'earth');
+        planet.uniforms.uNear.value = clamp(1 - (camera.position.length() - EARTH_R - 2) / 9, 0, 1);
+        spinRigs(dt, station);
+        for (const fn of tickers) fn(t, dt);
+        if (!reduce) meteors.update(dt, camera);
+        castShadows();
         composer.render(dt);
+        stage.update({ station, shot: focus, near: near && settle > 0.55, dt, side: SHOTS[focus]?.sx || 0 });
 
-        if (frames++ === 0) canvas.classList.add('is-ready');
-        if (quality < 3 && !document.hidden && raw < 0.25) {
-            accT += raw;
-            if (++accN >= 45) {
-                // 最初の区間はシェーダのコンパイルを含むので数えない
-                if (warm && accT / accN > 0.03) setQuality(quality + 1);
-                warm = true;
-                accT = accN = 0;
-            }
-        }
+        if (++frames === 2) planet.ready.then(() => canvas.classList.add('is-ready'));
+        if (frames > 60) pace(raw);
     }
 
     // 初期描画（ここまでに tickers を全部登録しておく）
-    tickers.push(...earth.userData.tick, ...cansat.userData.tick, ...crt.userData.tick, ...prism.userData.tick, ...projector.userData.tick, ...island.userData.tick);
+    tickers.push(...cansat.userData.tick, ...crt.userData.tick, ...prism.userData.tick, ...projector.userData.tick, ...island.userData.tick);
     loop();
 
     // ================= ここから下は部品 =================
@@ -343,7 +473,7 @@ function start() {
         return new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.1, ...o });
     }
 
-    function makeGlowTexture(spikes) {
+    function makeGlowTexture() {
         const c = document.createElement('canvas');
         c.width = c.height = 256;
         const g = c.getContext('2d');
@@ -355,89 +485,9 @@ function start() {
         grad.addColorStop(1, 'rgba(255,255,255,0)');
         g.fillStyle = grad;
         g.fillRect(0, 0, 256, 256);
-        if (spikes) {
-            g.globalCompositeOperation = 'lighter';
-            for (const rot of [0, Math.PI / 2]) {
-                g.save();
-                g.translate(128, 128);
-                g.rotate(rot + 0.35);
-                const lg = g.createLinearGradient(-128, 0, 128, 0);
-                lg.addColorStop(0, 'rgba(255,255,255,0)');
-                lg.addColorStop(0.5, 'rgba(255,255,255,.9)');
-                lg.addColorStop(1, 'rgba(255,255,255,0)');
-                g.fillStyle = lg;
-                g.fillRect(-128, -1.2, 256, 2.4);
-                g.restore();
-            }
-        }
         const tex = new THREE.CanvasTexture(c);
         tex.colorSpace = THREE.SRGBColorSpace;
         return tex;
-    }
-
-    function makeStars(parent) {
-        const N = 5200, MW = 7500, total = N + MW;
-        const pos = new Float32Array(total * 3), col = new Float32Array(total * 3);
-        const size = new Float32Array(total), phase = new Float32Array(total);
-        const palette = [[0.62, 0.74, 1], [0.8, 0.86, 1], [1, 0.97, 0.92], [1, 0.86, 0.68], [1, 0.72, 0.5]];
-        const R = 900;
-        const n = V(0.35, 0.8, -0.45).normalize();
-        const a = V(1, 0, 0).cross(n).normalize(), b = n.clone().cross(a);
-        const d = V();
-        for (let i = 0; i < total; i++) {
-            let bright;
-            if (i < N) {
-                const u = rand(1, -1), ph = rand(Math.PI * 2), s = Math.sqrt(1 - u * u);
-                d.set(s * Math.cos(ph), u, s * Math.sin(ph));
-                bright = Math.pow(Math.random(), 7);
-                size[i] = 1.5 + bright * 6.5;
-            } else {
-                // 天の川：大円のまわりに寄せる
-                const ph = rand(Math.PI * 2);
-                const clump = 0.6 + 0.4 * Math.sin(ph * 3 + 1) * Math.sin(ph * 5.3);
-                const lat = (rand() + rand() + rand() - 1.5) * 0.24 * clump;
-                d.copy(a).multiplyScalar(Math.cos(ph)).addScaledVector(b, Math.sin(ph)).multiplyScalar(Math.cos(lat)).addScaledVector(n, Math.sin(lat));
-                bright = Math.pow(Math.random(), 3) * 0.12;
-                size[i] = 1.1 + Math.random() * 1.2;
-            }
-            pos.set([d.x * R, d.y * R, d.z * R], i * 3);
-            const c = palette[Math.min(4, Math.floor(Math.pow(Math.random(), 1.4) * 5))];
-            const I = 0.45 + bright * 3.2;
-            col.set([c[0] * I, c[1] * I, c[2] * I], i * 3);
-            phase[i] = Math.random();
-        }
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-        geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-        geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
-        geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
-        const mat = new THREE.ShaderMaterial({
-            uniforms: { uTime, uDpr: { value: 1 } },
-            vertexShader: /* glsl */`
-                attribute vec3 aColor; attribute float aSize; attribute float aPhase;
-                uniform float uTime; uniform float uDpr;
-                varying vec3 vColor;
-                void main(){
-                    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-                    float tw = 0.82 + 0.18 * sin(uTime * (1.2 + aPhase * 2.5) + aPhase * 50.0);
-                    gl_PointSize = aSize * uDpr * tw;
-                    vColor = aColor * tw;
-                }`,
-            fragmentShader: /* glsl */`
-                varying vec3 vColor;
-                void main(){
-                    float d = length(gl_PointCoord - 0.5) * 2.0;
-                    float a = pow(clamp(1.0 - d, 0.0, 1.0), 2.4);
-                    gl_FragColor = vec4(vColor * a, a);
-                }`,
-            blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
-        });
-        const points = new THREE.Points(geo, mat);
-        points.frustumCulled = false;
-        points.renderOrder = -10;
-        parent.add(points);
-        tickers.push((t) => { points.rotation.y = t * 0.0025; });
-        return mat;
     }
 
     function sprite(tex, color, scale, opacity = 1) {
@@ -446,44 +496,6 @@ function start() {
         s.scale.setScalar(scale);
         s.renderOrder = -9;
         return s;
-    }
-
-    function makeSkyGlow(parent, glow, spark) {
-        // 太陽
-        const s = sprite(glow, new THREE.Color(3.2, 2.8, 2.2), 260);
-        s.position.copy(SUN).multiplyScalar(880);
-        parent.add(s);
-
-        // 天の川のにじみ
-        const n = V(0.35, 0.8, -0.45).normalize();
-        const a = V(1, 0, 0).cross(n).normalize(), b = n.clone().cross(a);
-        const tints = [0x3b4fd0, 0x7a4fd6, 0x2f8fc0, 0xb0763a];
-        for (let i = 0; i < 16; i++) {
-            const ph = i / 16 * Math.PI * 2 + rand(0.2);
-            const g = sprite(glow, tints[i % 4], rand(520, 320), rand(0.11, 0.05));
-            g.position.copy(a).multiplyScalar(Math.cos(ph)).addScaledVector(b, Math.sin(ph)).addScaledVector(n, rand(0.1, -0.1)).multiplyScalar(860);
-            parent.add(g);
-        }
-
-        // M45 プレアデス星団。アルキオネからの離角(分角)、東が左
-        const stars = [
-            [0, 0, 1.0], [23, -3, 0.72], [-35.6, 1, 0.7], [-22.6, 16, 0.66], [-15.8, -9, 0.6],
-            [-31.3, 22, 0.55], [23.3, 5, 0.45], [-36.8, 11, 0.38], [-21.7, 27, 0.36],
-        ];
-        const m45 = new THREE.Group();
-        m45.position.copy(M45_DIR).multiplyScalar(820);
-        m45.lookAt(0, 0, 0);
-        const k = 3.1;
-        for (const [east, north, mag] of stars) {
-            const st = sprite(spark, new THREE.Color(1.6, 2.1, 3.4).multiplyScalar(0.5 + mag), 20 + mag * 44);
-            st.position.set(east * k, north * k, 0);
-            const neb = sprite(glow, 0x3d6fe8, 90 + mag * 150, 0.07);
-            neb.position.set(east * k + 6, north * k - 8, -2);
-            m45.add(neb, st);
-            const base = st.scale.x, ph = Math.random() * 6;
-            tickers.push((t) => { st.scale.setScalar(base * (1 + 0.06 * Math.sin(t * 1.7 + ph))); });
-        }
-        parent.add(m45);
     }
 
     function makeMeteors(parent) {
@@ -571,7 +583,6 @@ function start() {
         }
         return s;
     }
-    function smooth(a, b, x) { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
 
     // 標準マテリアルに、オブジェクト座標ベースの色と凹凸を差し込む
     function procedural(mat, { head = '', color = '', bump = '' }) {
@@ -600,116 +611,6 @@ function start() {
             }`;
     }
 
-    function makeEarth() {
-        const group = new THREE.Group();
-        const surface = new THREE.ShaderMaterial({
-            uniforms: { uSun: { value: SUN }, uTime, uOct: earthOct },
-            vertexShader: /* glsl */`
-                varying vec3 vObj; varying vec3 vN; varying vec3 vW;
-                void main(){
-                    vObj = position;
-                    vN = normalize(mat3(modelMatrix) * normal);
-                    vec4 w = modelMatrix * vec4(position, 1.0);
-                    vW = w.xyz;
-                    gl_Position = projectionMatrix * viewMatrix * w;
-                }`,
-            fragmentShader: /* glsl */`
-                uniform vec3 uSun; uniform float uTime; uniform int uOct;
-                varying vec3 vObj; varying vec3 vN; varying vec3 vW;
-                ${G_NOISE}
-                void main(){
-                    vec3 p = normalize(vObj);
-                    vec3 warp = vec3(gNoise(p * 2.3 + 11.0), gNoise(p * 2.3 + 47.0), gNoise(p * 2.3 + 83.0)) - 0.5;
-                    float h = gFbm(p * 1.75 + warp * 0.9, uOct);
-                    float land = smoothstep(0.549, 0.556, h);
-                    float lat = abs(p.y);
-                    float elev = clamp((h - 0.552) / 0.2, 0.0, 1.0);
-
-                    // 海：沖は深い青、大陸棚はエメラルド
-                    vec3 ocean = mix(vec3(0.003, 0.016, 0.06), vec3(0.008, 0.075, 0.14), smoothstep(0.38, 0.55, h));
-                    float shelf = smoothstep(0.515, 0.552, h);
-                    ocean = mix(ocean, vec3(0.015, 0.2, 0.2), shelf * shelf * 0.75);
-
-                    // 陸：植生・乾燥帯・山・雪
-                    float arid = smoothstep(0.34, 0.06, abs(lat - 0.33)) * smoothstep(0.35, 0.65, gNoise(p * 3.1 + 5.0));
-                    vec3 veg = mix(vec3(0.018, 0.08, 0.018), vec3(0.09, 0.135, 0.035), gNoise(p * 9.0));
-                    veg *= 0.82 + 0.36 * gNoise(p * 70.0);
-                    vec3 ground = mix(veg, vec3(0.34, 0.24, 0.11) * (0.8 + 0.4 * gNoise(p * 45.0)), arid);
-                    ground = mix(ground, vec3(0.17, 0.14, 0.11), smoothstep(0.3, 0.65, elev));
-                    ground = mix(ground, vec3(0.86), smoothstep(0.84, 1.0, elev + (gNoise(p * 90.0) - 0.5) * 0.08));
-                    float ice = smoothstep(0.82, 0.9, lat + (h - 0.5) * 0.3);
-                    vec3 albedo = mix(mix(ocean, ground, land), vec3(0.82, 0.88, 0.95), ice);
-
-                    float ca = uTime * 0.006;
-                    vec3 cp = vec3(p.x * cos(ca) - p.z * sin(ca), p.y, p.x * sin(ca) + p.z * cos(ca));
-                    float c = gFbm(cp * 3.6 + warp * 1.3 + vec3(0.0, uTime * 0.003, 0.0), uOct - 1);
-                    c += (gNoise(cp * 26.0 + 3.0) - 0.5) * 0.07;
-                    float cloud = smoothstep(0.5, 0.72, c) * 0.95;
-
-                    vec3 N = normalize(vN), L = normalize(uSun), Vd = normalize(cameraPosition - vW);
-                    // 地形の陰影（高さの勾配で法線を傾ける）
-                    vec3 Nr = N;
-                    {
-                        float bh = max(h, 0.552);
-                        vec3 sx = dFdx(vW), sy = dFdy(vW);
-                        vec3 r1 = cross(sy, N), r2 = cross(N, sx);
-                        float det = dot(sx, r1);
-                        vec3 nn = abs(det) * N - sign(det) * (dFdx(bh) * r1 + dFdy(bh) * r2) * 2.2;
-                        if (dot(nn, nn) > 0.0) Nr = normalize(nn);
-                    }
-                    float ndl = dot(N, L);
-                    float day = smoothstep(-0.12, 0.25, ndl);
-                    float diff = max(ndl, 0.0);
-                    float diffR = max(dot(Nr, L), 0.0) * smoothstep(0.0, 0.22, ndl);
-
-                    vec3 col = albedo * mix(diff, diffR, land * (1.0 - ice * 0.5)) * 1.7;
-                    float spec = pow(max(dot(N, normalize(L + Vd)), 0.0), 140.0);
-                    col += vec3(1.0, 0.94, 0.82) * spec * (1.0 - land) * (1.0 - cloud) * 0.9;
-                    float thick = smoothstep(0.5, 0.95, c);
-                    col = mix(col, vec3(1.0, 0.99, 0.97) * (diff * (0.86 + 0.2 * thick) + 0.015), cloud);
-
-                    // 夜側の街あかり
-                    float city = smoothstep(0.4, 0.68, gNoise(p * 110.0) * gNoise(p * 34.0 + 3.0)) * smoothstep(0.3, 0.6, gNoise(p * 7.0 + 9.0));
-                    city *= land * (1.0 - ice) * smoothstep(0.8, 0.3, elev);
-                    col += vec3(1.0, 0.7, 0.34) * city * (1.0 - day) * (1.0 - cloud * 0.85) * 1.3;
-
-                    // 朝夕の赤み、大気の青
-                    float dusk = smoothstep(-0.1, 0.12, ndl) * (1.0 - smoothstep(0.12, 0.42, ndl));
-                    col += vec3(1.0, 0.38, 0.12) * dusk * (cloud * 0.35 + 0.03);
-                    float fres = pow(clamp(1.0 - dot(N, Vd), 0.0, 1.0), 2.6);
-                    col += vec3(0.2, 0.46, 1.0) * fres * (day * 0.85 + 0.035);
-                    col += albedo * 0.012;
-                    gl_FragColor = vec4(col, 1.0);
-                }`,
-        });
-        const globe = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, 256, 192), surface);
-        globe.rotation.z = 23.4 * DEG;
-        group.add(globe);
-
-        const air = new THREE.Mesh(
-            new THREE.SphereGeometry(EARTH_R * 1.12, 128, 96),
-            new THREE.ShaderMaterial({
-                uniforms: { uSun: { value: SUN } },
-                vertexShader: /* glsl */`
-                    varying vec3 vN; varying vec3 vW;
-                    void main(){ vN = normalize(mat3(modelMatrix) * normal); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
-                fragmentShader: /* glsl */`
-                    uniform vec3 uSun; varying vec3 vN; varying vec3 vW;
-                    void main(){
-                        vec3 N = normalize(vN), Vd = normalize(cameraPosition - vW);
-                        float rim = pow(clamp(-dot(N, Vd) / 0.45, 0.0, 1.0), 2.6);
-                        float lit = smoothstep(-0.35, 0.35, dot(N, normalize(uSun)));
-                        vec3 c = mix(vec3(1.0, 0.45, 0.2), vec3(0.28, 0.58, 1.0), smoothstep(0.0, 0.5, lit));
-                        gl_FragColor = vec4(c * rim * (lit * 1.15 + 0.04), 1.0);
-                    }`,
-                side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
-            }),
-        );
-        group.add(air);
-        group.userData.tick = [(t) => { globe.rotation.y = t * 0.012; }];
-        return group;
-    }
-
     // ノイズでいびつにした岩。同じシェーダを全部の岩で使い回す
     function rock(radius, seed, tint, detail = 10) {
         let geo = new THREE.IcosahedronGeometry(1, detail);
@@ -735,10 +636,11 @@ function start() {
     function crystal(h, r, color) {
         const mat = new THREE.MeshPhysicalMaterial({
             color, roughness: 0.2, metalness: 0, flatShading: true,
-            clearcoat: 1, clearcoatRoughness: 0.25, iridescence: 0.7, iridescenceIOR: 1.6,
-            transparent: true, opacity: 0.9, emissive: color, emissiveIntensity: 0.3, envMapIntensity: 3.2,
+            clearcoat: 1, clearcoatRoughness: 0.12, iridescence: 0.7, iridescenceIOR: 1.6,
+            transparent: true, opacity: 0.88, emissive: color, emissiveIntensity: 0.3, envMapIntensity: 3.6,
         });
         const g = new THREE.Group();
+        g.userData.mat = mat;
         // 六角柱＋二段の錐面
         const body = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.82, h, 6), mat);
         body.position.y = h / 2;
@@ -752,11 +654,13 @@ function start() {
 
     function crystalCluster(count, scale) {
         const g = new THREE.Group();
+        g.userData.mats = [];
         const colors = [0x9d6bff, 0xcfe9ff, 0x4fe3c1, 0x7fb2ff];
         for (let i = 0; i < count; i++) {
             const c = crystal(rand(1.5, 0.5) * scale, rand(0.2, 0.09) * scale, colors[i % colors.length]);
             c.rotation.set(rand(0.75, -0.75), rand(6), rand(0.75, -0.75));
             c.position.set(rand(0.3, -0.3) * scale, 0, rand(0.3, -0.3) * scale);
+            g.userData.mats.push(c.userData.mat);
             g.add(c);
         }
         const base = rock(0.42 * scale, count * 3.7, 0x6b5a4c, 6);
@@ -836,14 +740,52 @@ function start() {
             bump: bumpCode('gFbm(vOP * 16.0, 4)', 0.03),
         }));
         g.add(turf);
+        // 草を1本ずつ。根元の高さは地面の頂点を求めたのと同じ式
+        const blades = coarse ? 5000 : 17000;
+        const bladeGeo = new THREE.BufferGeometry();
+        bladeGeo.setAttribute('position', new THREE.Float32BufferAttribute([-0.5, 0, 0, 0.5, 0, 0, -0.32, 0.5, 0.05, 0.32, 0.5, 0.05, 0, 1, 0.2], 3));
+        bladeGeo.setIndex([0, 1, 2, 2, 1, 3, 2, 3, 4]);
+        bladeGeo.setAttribute('normal', new THREE.Float32BufferAttribute(Array(5).fill([0, 1, 0.25]).flat(), 3));
+        const grassMat = std(0xffffff, { roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
+        grassMat.onBeforeCompile = (sh) => {
+            sh.uniforms.uTime = uTime;
+            sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime; varying float vTip;')
+                .replace('#include <begin_vertex>', `#include <begin_vertex>
+                    vTip = position.y;
+                    vec3 root = instanceMatrix[3].xyz;
+                    transformed.x += position.y * position.y * 1.4 * (sin(uTime * 1.3 + root.x * 1.7 + root.z * 2.3) * 0.5 + 0.5);`);
+            sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vTip;')
+                .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= 0.35 + 0.85 * vTip;');
+        };
+        const grass = new THREE.InstancedMesh(bladeGeo, grassMat, blades);
+        const gm = new THREE.Matrix4(), gq = new THREE.Quaternion(), ge = new THREE.Euler(), gc = new THREE.Color();
+        for (let i = 0; i < blades; i++) {
+            let x, z, rr;
+            do { x = rand(4.2, -4.2); z = rand(4.2, -4.2); rr = Math.hypot(x, z) / 4.35; } while (rr > 0.965 || Math.hypot(x - 0.5, z + 0.3) < 2.02 || (Math.abs(x - 0.5) < 0.45 && z > 1.4 && z < 2.1));
+            const patch = jsFbm(x * 0.9 + 4, 2, z * 0.9, 3);
+            const y = Math.sqrt(1 - rr * rr) * 4.35 * 0.06 + (jsFbm(x * 0.7 + 2, 0, z * 0.7, 4) - 0.5) * 0.4 * (1 - rr * rr * rr) - rr ** 4 * 0.12;
+            const h = rand(0.17, 0.07) * (0.5 + patch * 1.1);
+            gq.setFromEuler(ge.set(rand(0.35, -0.35), rand(6.28), rand(0.35, -0.35)));
+            grass.setMatrixAt(i, gm.compose(V(x, y - 0.01, z), gq, V(0.022, h, 0.1)));
+            grass.setColorAt(i, gc.setHSL(0.2 + patch * 0.1 + rand(0.02, -0.02), 0.42, 0.1 + rand(0.13)));
+        }
+        grass.userData.noShadow = true;
+        g.add(grass);
 
         // --- 鉱物 ---
-        const under = crystalCluster(9, 1.5);
-        under.position.set(1.6, -2.3, 2.2);
-        under.rotation.set(1.9, 0, -0.5);
-        const side = crystalCluster(6, 1.0);
-        side.position.set(-2.6, -1.2, 1.9);
-        side.rotation.set(1.3, 0, 1.0);
+        // 岩肌に生やす：外から水平に光線を当て、当たった面の向きに根元を合わせる
+        const seat = (cluster, angle, y) => {
+            cliff.updateMatrixWorld();
+            const dir = V(-Math.cos(angle), 0, -Math.sin(angle));
+            const h = new THREE.Raycaster(dir.clone().multiplyScalar(-12).setY(y), dir).intersectObject(cliff)[0];
+            if (!h) return;
+            cluster.position.copy(h.point).addScaledVector(dir, 0.12);
+            cluster.quaternion.setFromUnitVectors(V(0, 1, 0), h.face.normal.clone().addScaledVector(dir, -0.6).setY(h.face.normal.y * 0.4 - 0.1).normalize());
+        };
+        const under = crystalCluster(9, 1.25);
+        seat(under, 55 * DEG, -2.3);
+        const side = crystalCluster(7, 0.95);
+        seat(side, 128 * DEG, -1.25);
         const top = crystalCluster(5, 0.7);
         top.position.set(-2.4, 0.25, 1.7);
         g.add(under, side, top);
@@ -894,6 +836,13 @@ function start() {
             rail.rotation.y = Math.PI + s * gap / 2;
             cap.add(rail);
         }
+        // スリットの扉。左右に開いて、外殻の裏へ引っこむ
+        const doors = [1, -1].map((sgn) => {
+            const m = new THREE.Mesh(new THREE.SphereGeometry(1.825, 24, 48, sgn > 0 ? 0 : -gap / 2, gap / 2, 0, Math.PI / 2), std(0xc4c5c4, { roughness: 0.34, metalness: 0.35, side: THREE.DoubleSide }));
+            m.userData.sgn = sgn;
+            cap.add(m);
+            return m;
+        });
         // 屈折望遠鏡と赤道儀
         const scope = new THREE.Group();
         scope.position.y = 0.3;
@@ -950,14 +899,61 @@ function start() {
         const chips = [];
         for (let i = 0; i < 9; i++) {
             const s = rock(rand(0.55, 0.18), 20 + i * 2.3, rockTints[(i * 3) % rockTints.length], 12);
-            const a = rand(Math.PI * 2), r = rand(7, 4.8);
+            const a = rand(Math.PI * 2), r = rand(5.8, 4.7);
             s.position.set(Math.cos(a) * r, rand(1, -5), Math.sin(a) * r);
             s.userData = { y: s.position.y, ph: rand(6), sp: rand(0.5, 0.2) };
             chips.push(s);
             g.add(s);
         }
-        g.userData.tick = [(t) => {
-            cap.rotation.y = 2.2 + Math.sin(t * 0.12) * 0.35;
+        // 石をたたいたときに飛ぶかけら
+        const shardGeo = rock(0.09, 5.5, 0xa5876a, 3).geometry;
+        const shards = new THREE.InstancedMesh(shardGeo, std(0xffffff, { roughness: 0.95, metalness: 0 }), 60);
+        const bits = Array.from({ length: 60 }, () => ({ life: 0, p: V(), v: V(), r: rand(6), w: rand(9, -9), s: 1 }));
+        shards.frustumCulled = false;
+        const sm = new THREE.Matrix4(), sq = new THREE.Quaternion(), se = new THREE.Euler(), zero = new THREE.Matrix4().makeScale(0, 0, 0);
+        bits.forEach((_, i) => { shards.setMatrixAt(i, zero); shards.setColorAt(i, new THREE.Color(rockTints[i % 6])); });
+        g.add(shards);
+        let nextBit = 0, shake = 0, glow = 0;
+        const gems = [under, side, top];
+        const slit = { open: 1, want: 1 };
+        g.userData.strike = (point, normal) => {
+            g.worldToLocal(point);
+            shake = 1;
+            for (let i = 0; i < 14; i++) {
+                const b = bits[nextBit++ % 60];
+                b.life = 1; b.s = rand(1.3, 0.35);
+                b.p.copy(point).addScaledVector(normal, 0.05);
+                b.v.copy(normal).multiplyScalar(rand(2.6, 0.9)).add(V(rand(1, -1), rand(1.8, 0), rand(1, -1)));
+            }
+        };
+        g.userData.ring = () => { glow = 1; };
+        g.userData.gems = gems;
+        g.userData.cliff = cliff;
+        g.userData.domeGroup = dome;
+        g.userData.slit = slit;
+        const mark = (parent, x, y, z) => { const o = new THREE.Object3D(); o.position.set(x, y, z); parent.add(o); return o; };
+        g.userData.marks = { tube: mark(scope, 0, 1.7, 0.2), mount: mark(scope, 0.45, 0.6, 0), dome: mark(dome, -1.3, 2.7, 0.6), gem: mark(under, 0, 1.4, 0), layer: mark(cliff, 2.2, 1.6, 2.4) };
+        let sway = 0;
+        g.userData.dome = { apply: (r) => { cap.rotation.y = 2.2 + sway + r.yaw; } };
+        g.userData.tick = [(t, dt) => {
+            sway = Math.sin(t * 0.12) * 0.35;
+            slit.open += (slit.want - slit.open) * (1 - Math.exp(-dt * 2.4));
+            doors.forEach((m) => { m.rotation.y = m.userData.sgn * slit.open * (gap / 2 + 0.03); });
+            shake *= Math.exp(-dt * 9);
+            g.position.x = Math.sin(t * 70) * 0.035 * shake;
+            glow *= Math.exp(-dt * 1.6);
+            for (const c of gems) c.userData.mats.forEach((m) => { m.emissiveIntensity = 0.3 + glow * 2.6; });
+            let live = false;
+            bits.forEach((b, i) => {
+                if (b.life <= 0) return;
+                live = true;
+                b.life -= dt * 0.55;
+                b.v.y -= dt * 4.2;
+                b.p.addScaledVector(b.v, dt);
+                b.r += b.w * dt;
+                shards.setMatrixAt(i, b.life <= 0 ? zero : sm.compose(b.p, sq.setFromEuler(se.set(b.r, b.r * 0.7, 0)), V(1, 1, 1).multiplyScalar(b.s * Math.min(1, b.life * 3))));
+            });
+            if (live) shards.instanceMatrix.needsUpdate = true;
             for (const s of chips) {
                 s.position.y = s.userData.y + Math.sin(t * s.userData.sp + s.userData.ph) * 0.25;
                 s.rotation.x = t * s.userData.sp * 0.4;
@@ -1106,17 +1102,54 @@ function start() {
             pts.push(Math.cos(a) * rimR, rimY, Math.sin(a) * rimR, 0, H / 2 + 0.05, 0);
         }
         const lineGeo = new THREE.BufferGeometry();
-        lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-        g.add(new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 })));
+        const linePos = new THREE.Float32BufferAttribute(pts, 3);
+        lineGeo.setAttribute('position', linePos);
+        const cords = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 }));
+        cords.frustumCulled = false;
+        g.add(cords);
 
+        // 姿勢制御：機体を3つの軸まわりの角度（x, y, z）で表し、リアクションホイールの反作用で目標へ戻す。
+        // ホイールが得た角運動量のぶんだけ機体が逆に回る。x と z にはつり下げの重力の復元力と空気抵抗も効く
+        const J = 1, Jw = 0.012, MAX = 2.6, WMAX = 240;
+        const att = { a: [0, 0, 0], w: [0, 0, 0], h: [30, -22, 18], goal: [0, 0.5, 0], on: true, hold: false, err: 0 };
+        att.kick = () => { att.w[1] += (Math.random() < 0.5 ? -1 : 1) * rand(7, 5); att.w[0] += rand(2.6, -2.6); att.w[2] += rand(2.6, -2.6); };
+        g.userData.att = att;
+        g.userData.marks = {
+            wheel: (() => { const o = new THREE.Object3D(); o.position.set(0.17, -0.62, 0.1); body.add(o); return o; })(),
+            panel: (() => { const o = new THREE.Object3D(); o.position.set(R + 0.03, 0.55, 0.1); body.add(o); return o; })(),
+            board: (() => { const o = new THREE.Object3D(); o.position.set(-0.2, deckY[2], 0.42); body.add(o); return o; })(),
+        };
+        const topPt = V();
+        const integrate = (dt) => {
+            for (let i = 0; i < 3; i++) {
+                let e = att.goal[i] - att.a[i];
+                if (i === 1) e = Math.atan2(Math.sin(e), Math.cos(e));
+                let u = att.on ? clamp(e * 7 - att.w[i] * 4.2, -MAX, MAX) : 0;
+                // ホイールが回りきったら（飽和）、もうその向きには力を出せない
+                if ((att.h[i] >= WMAX && u < 0) || (att.h[i] <= -WMAX && u > 0)) u = 0;
+                att.h[i] = clamp(att.h[i] - u * dt / Jw * 0.35, -WMAX, WMAX);
+                if (att.on) att.h[i] += ([30, -22, 18][i] - att.h[i]) * dt * 0.12; // ゆっくり巻き戻す
+                const drag = i === 1 ? 0.06 : 0.5, grav = i === 1 ? 0 : -3.2 * Math.sin(att.a[i]);
+                att.w[i] += (u + grav - drag * att.w[i]) / J * dt;
+                att.a[i] += att.w[i] * dt;
+                if (i !== 1) { const lim = 0.95; if (Math.abs(att.a[i]) > lim) { att.a[i] = Math.sign(att.a[i]) * lim; att.w[i] *= -0.3; } }
+            }
+        };
         g.userData.tick = [(t, dt) => {
-            g.rotation.z = Math.sin(t * 0.6) * 0.16;
-            g.rotation.x = Math.cos(t * 0.47) * 0.1;
-            body.rotation.y = Math.sin(t * 0.35) * 1.4 + t * 0.12;
-            wheels[0].rotation.y += dt * 14;
-            wheels[1].rotation.y -= dt * (6 + Math.sin(t) * 9);
-            wheels[2].rotation.y += dt * (8 + Math.cos(t * 0.7) * 8);
-            led.visible = (t * 2) % 1 < 0.5;
+            g.rotation.z = Math.sin(t * 0.6) * 0.07;
+            g.rotation.x = Math.cos(t * 0.47) * 0.05;
+            if (!att.hold) for (let n = 0, q = Math.min(dt, 0.05); n < 4; n++) integrate(q / 4);
+            const e1 = Math.atan2(Math.sin(att.a[1] - att.goal[1]), Math.cos(att.a[1] - att.goal[1]));
+            att.err = Math.hypot(att.a[0], e1, att.a[2]) / DEG;
+            body.rotation.set(att.a[0], att.a[1], att.a[2]);
+            topPt.set(0, H / 2 + 0.05, 0).applyEuler(body.rotation);
+            for (let i = 0; i < 12; i++) linePos.setXYZ(i * 2 + 1, topPt.x, topPt.y, topPt.z);
+            linePos.needsUpdate = true;
+            // 順に y, x, z 軸のホイール
+            wheels[0].rotation.y += dt * att.h[1] * 0.35;
+            wheels[1].rotation.y += dt * att.h[0] * 0.35;
+            wheels[2].rotation.y += dt * att.h[2] * 0.35;
+            led.visible = reduce || (t * 2) % 1 < 0.5;
         }];
         return g;
     }
@@ -1131,7 +1164,7 @@ function start() {
         const dark = std(0x23262b, { roughness: 0.5 });
 
         // 画面：あのスクリーンセーバー
-        const CW = 640, CH = 480;
+        const CW = 1280, CH = 960;
         const cv = document.createElement('canvas');
         cv.width = CW; cv.height = CH;
         const ctx = cv.getContext('2d');
@@ -1144,22 +1177,42 @@ function start() {
         lg.fillStyle = 'rgba(0,0,0,.22)';
         lg.fillRect(0, 2, 4, 2);
         const scan = ctx.createPattern(lines, 'repeat');
+        const copy = document.createElement('canvas');
+        copy.width = CW; copy.height = CH;
+        const cx = copy.getContext('2d');
+        let gauss = 0;
+        g.userData.degauss = () => { gauss = 1; };
         const draw = (t) => {
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, CW, CH);
-            const x = CW / 2 + Math.sin(t * 0.43) * 120, y = CH / 2 + Math.sin(t * 0.61 + 1) * 130;
+            const x = CW / 2 + Math.sin(t * 0.43) * 240, y = CH / 2 + Math.sin(t * 0.61 + 1) * 260;
             const turn = Math.cos(t * 1.1), side = Math.sin(t * 1.1);
-            ctx.font = '900 76px "Zen Kaku Gothic New", "Hiragino Kaku Gothic ProN", sans-serif';
+            ctx.font = '900 152px "Zen Kaku Gothic New", "Hiragino Kaku Gothic ProN", sans-serif';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             const hue = (t * 40) % 360;
             for (let i = 18; i >= 0; i--) {
-                ctx.setTransform(turn, 0, 0.12 * side, 1, x + i * 0.8 * side, y + i * 0.45);
+                ctx.setTransform(turn, 0, 0.12 * side, 1, x + i * 1.6 * side, y + i * 0.9);
                 ctx.fillStyle = i ? `hsl(${hue} 80% ${12 + (18 - i) * 1.6}%)` : `hsl(${hue} 90% 68%)`;
                 ctx.fillText('マルチな部活', 0, 0);
             }
             ctx.setTransform(1, 0, 0, 1, 0, 0);
+            // 消磁ボタンを押したときの、あのゆれ
+            if (gauss > 0.02) {
+                cx.drawImage(cv, 0, 0);
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, CW, CH);
+                for (let y = 0; y < CH; y += 4) ctx.drawImage(copy, 0, y, CW, 4, Math.sin(y * 0.05 + t * 60) * 46 * gauss, y + Math.sin(y * 0.021 + t * 44) * 20 * gauss, CW, 4);
+                const veil = ctx.createLinearGradient(0, 0, CW, CH);
+                veil.addColorStop(0, `rgba(255,0,140,${gauss * 0.4})`);
+                veil.addColorStop(0.5, `rgba(0,255,150,${gauss * 0.3})`);
+                veil.addColorStop(1, `rgba(40,80,255,${gauss * 0.4})`);
+                ctx.globalCompositeOperation = 'lighter';
+                ctx.fillStyle = veil;
+                ctx.fillRect(0, 0, CW, CH);
+                ctx.globalCompositeOperation = 'source-over';
+            }
             ctx.fillStyle = scan;
             ctx.fillRect(0, 0, CW, CH);
             tex.needsUpdate = true;
@@ -1238,70 +1291,126 @@ function start() {
         g.add(monitor, pc, floppy, eject, cd, pcLed, pcBtn, kb, mouse, cable);
         g.scale.setScalar(0.92);
 
-        g.userData.tick = [(t) => {
-            g.rotation.y = Math.sin(t * 0.25) * 0.3;
-            g.rotation.x = Math.sin(t * 0.33) * 0.06;
-            g.position.y = STATIONS.crt.y + Math.sin(t * 0.55) * 0.15;
-            draw(t);
+        const at = new THREE.Object3D();
+        at.position.set(-1.05, 1.95, 0.6);
+        g.add(at);
+        g.userData.marks = { pc: at };
+        g.userData.tick = [(t, dt) => {
+            g.rotation.y = Math.sin(t * 0.25) * 0.24;
+            g.rotation.x = Math.sin(t * 0.33) * 0.05;
+            g.position.y = Math.sin(t * 0.55) * 0.12;
+            gauss *= Math.exp(-dt * 2.6);
+            if (home[SHOTS[focus]?.c] === 'crt') draw(t);
         }];
         return g;
     }
 
+    // プリズム：重フリントガラス（SF10）の屈折率で、波長ごとに光の道すじを計算する。
+    // 回すと入射角が変わり、偏角が最小になるところがいちばん明るい
     function makePrism() {
         const g = new THREE.Group();
-        const geo = new THREE.CylinderGeometry(1.4, 1.4, 1.5, 3);
-        const glass = std(0xbfe2ff, { roughness: 0.2, metalness: 0.1, transparent: true, opacity: 0.3, envMapIntensity: 4, side: THREE.DoubleSide, flatShading: true });
-        const body = new THREE.Mesh(geo, glass);
-        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: new THREE.Color(1.6, 1.8, 2), transparent: true, opacity: 0.8 }));
+        const R = 1.5, DEPTH = 1.5;
+        const n2 = (l) => { const x = (l / 1000) ** 2; return Math.sqrt(1 + 1.62153902 * x / (x - 0.0122241457) + 0.256287842 * x / (x - 0.0595736775) + 1.64447552 * x / (x - 147.468793)); };
         const solid = new THREE.Group();
-        solid.add(body, edges);
-        solid.rotation.set(Math.PI / 2, Math.PI, 0);
+        const tri = new THREE.Shape([0, 1, 2].map((i) => new THREE.Vector2(Math.cos(Math.PI / 2 + i * 2.0944) * R, Math.sin(Math.PI / 2 + i * 2.0944) * R)));
+        const geo = new THREE.ExtrudeGeometry(tri, { depth: DEPTH, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.03, bevelSegments: 2 });
+        geo.translate(0, 0, -DEPTH / 2);
+        const glass = new THREE.MeshPhysicalMaterial({ color: 0x9cc8ff, roughness: 0.12, metalness: 0, transparent: true, opacity: 0.055, envMapIntensity: 2.2, side: THREE.DoubleSide, depthWrite: false });
+        solid.add(new THREE.Mesh(geo, glass), new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: new THREE.Color(1.5, 1.7, 1.9), transparent: true, opacity: 0.75 })));
         g.add(solid);
 
-        const SPECTRUM = /* glsl */`
-            vec3 spectrum(float t){
-                vec3 c = mix(vec3(0.45, 0.1, 1.0), vec3(0.1, 0.35, 1.0), smoothstep(0.0, 0.2, t));
-                c = mix(c, vec3(0.0, 0.85, 1.0), smoothstep(0.2, 0.38, t));
-                c = mix(c, vec3(0.1, 0.95, 0.4), smoothstep(0.38, 0.52, t));
-                c = mix(c, vec3(1.0, 0.95, 0.2), smoothstep(0.52, 0.68, t));
-                c = mix(c, vec3(1.0, 0.55, 0.1), smoothstep(0.68, 0.84, t));
-                return mix(c, vec3(1.0, 0.12, 0.1), smoothstep(0.84, 1.0, t));
-            }`;
-        // 入射光（白）
-        const inGeo = new THREE.PlaneGeometry(7, 0.09);
-        const beam = new THREE.Mesh(inGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(2.5, 2.5, 2.5), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
-        beam.position.set(-3.9, -0.22, 0);
-        beam.rotation.z = 0.12;
-        g.add(beam);
-        // 分散光（吸収線つき）
-        const fan = new THREE.BufferGeometry();
-        fan.setAttribute('position', new THREE.Float32BufferAttribute([0.35, 0.12, 0, 0.35, 0.0, 0, 8, -0.4, 0, 8, -3.6, 0], 3));
-        fan.setAttribute('uv', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 1, 1, 0], 2));
-        fan.setIndex([0, 1, 2, 2, 1, 3]);
-        const fanMat = new THREE.ShaderMaterial({
-            uniforms: { uTime },
+        const N = 40;
+        const add = { blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide };
+        const strip = new THREE.DataTexture(spectrumStrip('sun'), 512, 1);
+        strip.colorSpace = THREE.SRGBColorSpace;
+        strip.minFilter = strip.magFilter = THREE.LinearFilter;
+        strip.needsUpdate = true;
+        const fanMat = (k) => new THREE.ShaderMaterial({
+            uniforms: { tMap: { value: strip }, uK: { value: k } },
             vertexShader: /* glsl */`varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
             fragmentShader: /* glsl */`
-                varying vec2 vUv; uniform float uTime;
-                ${SPECTRUM}
+                uniform sampler2D tMap; uniform float uK; varying vec2 vUv;
                 void main(){
-                    float t = vUv.y;
-                    float absorb = 1.0;
-                    absorb *= smoothstep(0.0, 0.012, abs(t - 0.165));
-                    absorb *= smoothstep(0.0, 0.009, abs(t - 0.385));
-                    absorb *= smoothstep(0.0, 0.014, abs(t - 0.522));
-                    absorb *= smoothstep(0.0, 0.010, abs(t - 0.718));
-                    absorb *= smoothstep(0.0, 0.008, abs(t - 0.88));
-                    float a = pow(clamp(1.0 - vUv.x, 0.0, 1.0), 1.3) * smoothstep(0.0, 0.03, vUv.x) * (0.9 + 0.1 * sin(uTime * 3.0 + vUv.x * 30.0));
-                    gl_FragColor = vec4(spectrum(1.0 - t) * absorb * a * 2.4, a);
+                    float fade = uK > 1.0 ? pow(1.0 - vUv.x, 0.9) : 0.55;
+                    gl_FragColor = vec4(texture2D(tMap, vec2(vUv.y, 0.5)).rgb * uK * fade, 1.0);
                 }`,
-            blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+            ...add,
         });
-        g.add(new THREE.Mesh(fan, fanMat));
+        const makeFan = (k) => {
+            const b = new THREE.BufferGeometry(), uv = [], idx = [];
+            for (let i = 0; i < N; i++) { uv.push(0, i / (N - 1), 1, i / (N - 1)); if (i) idx.push(i * 2 - 2, i * 2 - 1, i * 2, i * 2, i * 2 - 1, i * 2 + 1); }
+            b.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 6), 3));
+            b.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+            b.setIndex(idx);
+            const m = new THREE.Mesh(b, fanMat(k));
+            m.frustumCulled = false;
+            g.add(m);
+            return b.attributes.position;
+        };
+        const inside = makeFan(0.9), outside = makeFan(3.4);
+        const beam = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.055), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.4, 2.4), ...add }));
+        const core = new THREE.Mesh(beam.geometry, beam.material); // ガラスの中では、まだほとんど色が分かれていない
+        g.add(beam, core);
         g.scale.setScalar(1.15);
+
+        const refract = (dx, dy, nx, ny, r) => {
+            let c = -(dx * nx + dy * ny);
+            if (c < 0) { nx = -nx; ny = -ny; c = -c; }
+            const k = 1 - r * r * (1 - c * c);
+            return k < 0 ? null : [r * dx + (r * c - Math.sqrt(k)) * nx, r * dy + (r * c - Math.sqrt(k)) * ny];
+        };
+        const hit = (px, py, dx, dy, a, b) => { // 半直線と辺 ab の交点
+            const ex = b[0] - a[0], ey = b[1] - a[1], d = dx * ey - dy * ex;
+            const t = ((a[0] - px) * ey - (a[1] - py) * ex) / d, u = ((a[0] - px) * dy - (a[1] - py) * dx) / d;
+            return Math.abs(d) > 1e-9 && t > 1e-4 && u > -0.001 && u < 1.001 ? t : null;
+        };
+        const IN = [Math.cos(0.5), Math.sin(0.5)];
+        function trace(turn) {
+            solid.rotation.z = turn;
+            const P = [0, 1, 2].map((i) => { const a = Math.PI / 2 + i * 2.0944 + turn; return [Math.cos(a) * R, Math.sin(a) * R]; }); // 上・左下・右下
+            const side = [[P[0], P[1]], [P[1], P[2]], [P[2], P[0]]];
+            const normal = ([a, b]) => { const x = (a[0] + b[0]) / 2, y = (a[1] + b[1]) / 2, l = Math.hypot(x, y); return [x / l, y / l]; };
+            // 入射光は左の面の中央やや上をねらう
+            const ex = P[0][0] * 0.55 + P[1][0] * 0.45, ey = P[0][1] * 0.55 + P[1][1] * 0.45;
+            beam.scale.x = 9;
+            beam.position.set(ex - IN[0] * 4.5, ey - IN[1] * 4.5, 0);
+            beam.rotation.z = 0.5;
+            const nl = normal(side[0]);
+            for (let i = 0; i < N; i++) {
+                const l = LMIN + (LMAX - LMIN) * i / (N - 1), n = n2(l);
+                const d = refract(IN[0], IN[1], nl[0], nl[1], 1 / n);
+                let px = ex, py = ey, far = [ex, ey];
+                if (d) {
+                    for (const s of [side[2], side[1]]) {
+                        const t = hit(ex, ey, d[0], d[1], s[0], s[1]);
+                        if (t === null) continue;
+                        px = ex + d[0] * t; py = ey + d[1] * t;
+                        const m = normal(s), o = refract(d[0], d[1], m[0], m[1], n);
+                        far = o ? [px + o[0] * 9, py + o[1] * 9] : [px, py]; // 出られない色は全反射して見えなくなる
+                        break;
+                    }
+                }
+                if (i === N >> 1) {
+                    const dx = px - ex, dy = py - ey;
+                    core.position.set((ex + px) / 2, (ey + py) / 2, 0);
+                    core.scale.set(Math.max(0.001, Math.hypot(dx, dy)), 0.8, 1);
+                    core.rotation.z = Math.atan2(dy, dx);
+                }
+                inside.setXYZ(i * 2, ex, ey, 0); inside.setXYZ(i * 2 + 1, px, py, 0);
+                outside.setXYZ(i * 2, px, py, 0); outside.setXYZ(i * 2 + 1, far[0], far[1], 0);
+            }
+            inside.needsUpdate = outside.needsUpdate = true;
+        }
+        const st = { turn: 0, source: 'sun' };
+        g.userData.setSource = (k) => { st.source = k; strip.image.data.set(spectrumStrip(k)); strip.needsUpdate = true; beam.material.color.set(k === 'sun' ? 0xffffff : k === 'hydrogen' ? 0xff7fa0 : k === 'sodium' ? 0xffb43c : 0xbfd8ff).multiplyScalar(2.2); };
+        g.userData.state = st;
+        g.userData.marks = { glass: (() => { const o = new THREE.Object3D(); o.position.set(0, R, 0); g.add(o); return o; })() };
+        let shown = null;
         g.userData.tick = [(t) => {
-            g.rotation.y = Math.sin(t * 0.3) * 0.25;
-            g.rotation.x = Math.sin(t * 0.22) * 0.1;
+            const r = rigs.prism, turn = clamp(-(r ? r.yaw : 0) * 0.45, -0.32, 0.6) + Math.sin(t * 0.35) * 0.05;
+            if (shown !== null && Math.abs(turn - shown) < 1e-4) return;
+            shown = turn;
+            trace(turn);
         }];
         return g;
     }
@@ -1314,14 +1423,16 @@ function start() {
             new THREE.Mesh(geo, std(0x15171d, { roughness: 0.35, metalness: 0.7, flatShading: true })),
             new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: new THREE.Color(1.5, 1.5, 1.6) })),
         );
-        // ピンホールから出る光と、その先に映る星
-        const N = 190, R = 13;
+        // ピンホールから出る光と、その先に映る星（本物の星の並び。明るい順に）
+        const N = 420, R = 13;
         const ray = [], rayCol = [], dots = [], dotCol = [];
         const d = V();
-        for (let i = 0; i < N; i++) {
-            const u = rand(1, -0.35), ph = rand(Math.PI * 2), s = Math.sqrt(1 - u * u);
-            d.set(s * Math.cos(ph), u, s * Math.sin(ph));
-            const b = Math.pow(Math.random(), 3);
+        starfield.ready.then(({ stars }) => {
+        for (let i = 0, k = 0; k < N && i < stars.count; i++) {
+            d.fromArray(stars.pos, i * 3).normalize();
+            if (d.y < -0.45) continue;
+            k++;
+            const b = clamp(Math.pow(10, -0.28 * (stars.mag[i] + 0.2)), 0, 1);
             ray.push(d.x * 1.35, d.y * 1.35, d.z * 1.35, d.x * R, d.y * R, d.z * R);
             const i0 = 0.2 + b * 0.5;
             rayCol.push(i0, i0 * 0.92, i0 * 0.7, 0, 0, 0);
@@ -1337,6 +1448,7 @@ function start() {
         dotGeo.setAttribute('position', new THREE.Float32BufferAttribute(dots, 3));
         dotGeo.setAttribute('color', new THREE.Float32BufferAttribute(dotCol, 3));
         head.add(new THREE.Points(dotGeo, new THREE.PointsMaterial({ size: 0.22, map: glowTex, vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false })));
+        });
         const bulb = sprite(glowTex, new THREE.Color(3, 2.6, 1.8), 2.2, 0.9);
         head.add(bulb);
         head.rotation.z = 0.4;

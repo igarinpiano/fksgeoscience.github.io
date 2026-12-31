@@ -82,7 +82,10 @@
         const text = el.textContent;
         el.setAttribute('aria-label', text);
         el.textContent = '';
-        [...text].forEach((ch, i) => {
+        // 縦書きなので、続いた数字は1文字ぶんにまとめる（縦中横）
+        const chars = text.match(/\d+|./gu);
+        el.parentElement.style.setProperty('--n', chars.length);
+        chars.forEach((ch, i) => {
             const s = document.createElement('span');
             s.className = 'char';
             s.style.setProperty('--i', i);
@@ -110,13 +113,15 @@
     }, { rootMargin: '10% 0px' });
     tilts.forEach((el) => watcher.observe(el));
 
-    let queued = false;
+    let queued = false, lastY = scrollY;
     const frame = () => {
         queued = false;
         const vh = innerHeight;
         const max = Math.max(1, root.scrollHeight - vh);
         root.style.setProperty('--scroll', clamp(scrollY / max, 0, 1).toFixed(4));
         root.classList.toggle('is-scrolled', scrollY > 40);
+        // 狭い画面では、読み進めているあいだ右下の道具をしまう（上へ戻すと出る）
+        if (Math.abs(scrollY - lastY) > 6) { root.classList.toggle('is-down', scrollY > lastY && scrollY > 200); lastY = scrollY; }
         if (reduce) return;
         for (const el of onScreen) {
             const r = el.getBoundingClientRect();
@@ -180,24 +185,126 @@
         current?.scrollIntoView({ block: 'nearest', inline: 'center' });
     }
 
-    // 写真リンクはページ内のガラス窓で開く
-    const photos = [...document.querySelectorAll('a[href$=".jpg"], a[href$=".png"]')].filter((a) => !a.querySelector('img'));
+    // 写真へのリンクは、縮小した写真そのものを並べておく
+    document.querySelectorAll('a.btn--photo').forEach((a) => {
+        const im = document.createElement('img');
+        im.src = a.getAttribute('href').replace('/img/', '/img/thumb/').replace(/\.\w+$/, '.webp');
+        im.alt = '';
+        im.loading = 'lazy';
+        im.decoding = 'async';
+        im.addEventListener('error', () => im.remove());
+        a.prepend(im);
+        a.parentElement.classList.add('shots');
+    });
+
+    // 押すとページ内の窓で開く。前後の写真へ送れて、拡大して隅々まで見られる
+    const photos = [...document.querySelectorAll('a.btn--photo')];
     if (photos.length && 'showModal' in HTMLDialogElement.prototype) {
         const dialog = document.createElement('dialog');
         dialog.className = 'lightbox';
-        dialog.innerHTML = '<figure class="glass"><img alt=""><figcaption><span></span><button class="btn btn--sm" type="button">とじる</button></figcaption></figure>';
+        dialog.innerHTML = `<div class="lightbox__view"><img alt="" draggable="false"></div>
+            <div class="lightbox__bar glass"><span></span><button class="tool" type="button" data-go="-1">前へ</button><button class="tool" type="button" data-go="1">次へ</button><button class="tool" type="button" data-zoom>拡大</button><button class="tool" type="button" data-close>とじる</button></div>`;
         document.body.append(dialog);
-        const img = dialog.querySelector('img');
-        const cap = dialog.querySelector('span');
-        dialog.querySelector('button').addEventListener('click', () => dialog.close());
-        dialog.addEventListener('click', (ev) => { if (ev.target === dialog) dialog.close(); });
+        const view = dialog.querySelector('.lightbox__view'), img = view.firstElementChild, cap = dialog.querySelector('span'), zoomBtn = dialog.querySelector('[data-zoom]');
+        let set = [], at = 0, z = 1, x = 0, y = 0, held = null, dist = 0;
+        const fingers = new Map();
+        const place = () => {
+            const r = view.getBoundingClientRect(), w = img.offsetWidth * z, h = img.offsetHeight * z;
+            const mx = Math.max(0, (w - r.width) / 2), my = Math.max(0, (h - r.height) / 2);
+            x = clamp(x, -mx, mx); y = clamp(y, -my, my);
+            img.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
+            dialog.classList.toggle('is-zoomed', z > 1);
+            zoomBtn.textContent = z > 1 ? 'もとの大きさ' : '拡大';
+        };
+        const zoomTo = (n, cx = innerWidth / 2, cy = innerHeight / 2) => {
+            const r = view.getBoundingClientRect(), nz = clamp(n, 1, 6), px = cx - r.left - r.width / 2, py = cy - r.top - r.height / 2;
+            x = px - (px - x) * nz / z; y = py - (py - y) * nz / z; z = nz;
+            place();
+        };
+        const show = (n) => {
+            at = (n + set.length) % set.length;
+            const a = set[at], name = a.textContent.trim();
+            z = 1; x = y = 0;
+            img.src = a.href;
+            img.alt = name;
+            const title = a.closest('.window')?.querySelector('h2')?.firstChild.textContent.trim() || '';
+            const head = a.closest('h3')?.firstChild.textContent.trim() || title;
+            cap.textContent = `${head ? `${head}　` : ''}${name}${set.length > 1 ? `（${at + 1}/${set.length}）` : ''}`;
+            dialog.querySelectorAll('[data-go]').forEach((b) => { b.hidden = set.length < 2; });
+            place();
+        };
         photos.forEach((a) => a.addEventListener('click', (ev) => {
             if (ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
             ev.preventDefault();
-            img.src = a.href;
-            img.alt = a.textContent.trim();
-            cap.textContent = a.dataset.caption || a.textContent.trim();
+            set = photos.filter((b) => b.parentElement === a.parentElement);
             dialog.showModal();
+            show(set.indexOf(a));
         }));
+        dialog.addEventListener('click', (ev) => {
+            const b = ev.target.closest('button');
+            if (!b) { if (ev.target === dialog) dialog.close(); return; }
+            if (b.dataset.go) show(at + +b.dataset.go);
+            else if ('zoom' in b.dataset) zoomTo(z > 1 ? 1 : 2.5);
+            else dialog.close();
+        });
+        dialog.addEventListener('keydown', (ev) => {
+            if (ev.key === 'ArrowLeft' && set.length > 1) show(at - 1);
+            else if (ev.key === 'ArrowRight' && set.length > 1) show(at + 1);
+            else if (ev.key === '+' || ev.key === ';') zoomTo(z * 1.4);
+            else if (ev.key === '-') zoomTo(z / 1.4);
+        });
+        view.addEventListener('wheel', (ev) => { ev.preventDefault(); zoomTo(z * Math.exp(-ev.deltaY * 0.002), ev.clientX, ev.clientY); }, { passive: false });
+        view.addEventListener('dblclick', (ev) => zoomTo(z > 1 ? 1 : 2.5, ev.clientX, ev.clientY));
+        view.addEventListener('pointerdown', (ev) => { view.setPointerCapture(ev.pointerId); fingers.set(ev.pointerId, [ev.clientX, ev.clientY]); held = [ev.clientX, ev.clientY, 0]; dist = 0; });
+        view.addEventListener('pointermove', (ev) => {
+            const f = fingers.get(ev.pointerId);
+            if (!f) return;
+            const dx = ev.clientX - f[0], dy = ev.clientY - f[1];
+            f[0] = ev.clientX; f[1] = ev.clientY;
+            if (fingers.size === 2) {
+                const [a, b] = [...fingers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+                if (dist) zoomTo(z * d / dist, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+                dist = d; held[2] = 99;
+                return;
+            }
+            held[2] += Math.abs(dx) + Math.abs(dy);
+            if (z > 1) { x += dx; y += dy; place(); }
+        });
+        view.addEventListener('pointerup', (ev) => {
+            fingers.delete(ev.pointerId);
+            if (!held || fingers.size) return;
+            const dx = ev.clientX - held[0];
+            // 等倍なら横になぞって前後へ、余白を押したらとじる
+            if (z === 1 && Math.abs(dx) > 60 && set.length > 1) show(at + (dx < 0 ? 1 : -1));
+            else if (held[2] < 6 && document.elementFromPoint(ev.clientX, ev.clientY) !== img) dialog.close();
+            held = null;
+        });
+        view.addEventListener('pointercancel', (ev) => { fingers.delete(ev.pointerId); held = null; });
+        img.addEventListener('load', place);
+        dialog.addEventListener('close', () => { set[at]?.focus({ preventScroll: true }); });
     }
+
+    // 赤色灯：観測中に目の暗順応をこわさないための、赤い明かり
+    {
+        let bar = document.querySelector('.tools');
+        if (!bar) { bar = document.createElement('div'); bar.className = 'tools'; document.body.append(bar); }
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'tool tool--red';
+        b.textContent = '赤色灯';
+        const set = (on) => {
+            root.classList.toggle('is-red', on);
+            b.setAttribute('aria-pressed', on);
+            try { on ? sessionStorage.setItem('fks-red', '1') : sessionStorage.removeItem('fks-red'); } catch (e) {}
+        };
+        let on = false;
+        try { on = !!sessionStorage.getItem('fks-red'); } catch (e) {}
+        set(on);
+        b.addEventListener('click', () => set(!root.classList.contains('is-red')));
+        bar.append(b);
+    }
+
+    // 分光器の欄に、光源を切り替えられるスペクトルを置く
+    const fukasis = document.getElementById('fukasis');
+    if (fukasis) import('./spectro.js').then((m) => m.mountPanel(fukasis)).catch(() => {});
 })();
