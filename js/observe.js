@@ -151,6 +151,7 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
             const n = nightOf(now);
             // 昼間に開いたら、その晩のとっぷり暮れたころを見せる
             const dark = new Date(n.set.getTime() + 110 * 60000);
+            S.live = now >= dark; // いまの空なら、開いているあいだ時刻も進める
             setNight(now, now >= dark ? now : dark);
             look(155, innerWidth < 700 ? 14 : 20);
         } else {
@@ -361,7 +362,7 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         const b = $('[data-act="move"]');
         if (!on) {
             const was = S.move;
-            S.move = S.live = false; S.guide = null;
+            S.move = false; S.guide = null;
             motion.stop();
             b?.setAttribute('aria-pressed', false);
             if (was) { say(''); S.vaz = S.valt = 0; S.target = null; S.dirty = true; }
@@ -453,11 +454,11 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         get active() { return S.on; },
         resize() { if (S.bino) S.wantFov = S.fov = binoFov(); S.dirty = true; },
         update(dt) {
+            if (S.live && performance.now() - tick > 5000) { tick = performance.now(); S.live = follow(); }
             if (S.move) {
                 const wait = performance.now() - moveSince;
                 if (!motion.seen) { if (wait > 2500) { setMove(false); say('この端末では、向きを読み取れませんでした。'); } }
                 else if (!motion.hasNorth && !warned && wait > 4000) { warned = true; say('方角を読み取れません。いちど画面を上に向けて寝かせるか、横になぞって合わせてください。', 12000); }
-                if (S.live && (tick += dt) > 5) { tick = 0; S.live = follow(); }
             } else if (S.target) {
                 const k = 1 - Math.exp(-dt * 4), d = ((S.target.az - S.az + 540) % 360) - 180, e = S.target.alt - S.alt;
                 S.az += d * k; S.alt += e * k; S.dirty = true;
