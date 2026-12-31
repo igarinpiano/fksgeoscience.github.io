@@ -1,5 +1,6 @@
 // 本物の地球。陸・海底・標高・街あかり・雲は NASA の画像、海岸線は Natural Earth の1000万分の1データ。
-// 太陽の真下にくる地点を計算して回しているので、昼と夜の境目は「いま」のとおりです。
+// 太陽の真下にくる地点を計算して置いているので、昼と夜の境目は「いま」のとおりです。
+// 手で回すと、地球だけでなく太陽と星空もいっしょに回る（見る側が地球のまわりを動くのと同じ）。
 import * as THREE from 'three';
 import { subsolar, MATSUMOTO } from './astro.js';
 
@@ -12,7 +13,8 @@ export function geoDir(lat, lon, out = new THREE.Vector3()) {
     return out.set(c * Math.cos(lon * DEG), Math.sin(lat * DEG), -c * Math.sin(lon * DEG));
 }
 
-export function createEarth({ uTime, noise, sun, high, reduce }) {
+export function createEarth({ uTime, noise, sun: sun0, high, reduce }) {
+    const sun = sun0.clone(); // いま描いている太陽の向き。sun0 は回していないときの向き
     const group = new THREE.Group();
     const manager = new THREE.LoadingManager();
     const ready = new Promise((ok) => { manager.onLoad = ok; manager.onError = ok; setTimeout(ok, 6000); });
@@ -104,6 +106,7 @@ export function createEarth({ uTime, noise, sun, high, reduce }) {
                 vec3 H = normalize(L + Vd);
                 float nh = max(dot(N, H), 0.0);
                 float glint = pow(nh, 260.0) * 1.5 + pow(nh, 36.0) * 0.16;
+                glint *= mix(0.25, 1.0, smoothstep(0.0, 0.6, 1.0 - max(dot(Vd, H), 0.0))); // 真上から見る照り返しは弱い
                 col += vec3(1.0, 0.9, 0.74) * glint * (1.0 - land) * (1.0 - cloud) * smoothstep(0.0, 0.1, ndl);
 
                 float thick = smoothstep(0.3, 1.0, c);
@@ -162,41 +165,44 @@ export function createEarth({ uTime, noise, sun, high, reduce }) {
         }),
     ));
 
-    // 太陽直下点が sun の向きに来て、自転軸はできるだけ立つように置く
-    const base = new THREE.Quaternion(), spin = new THREE.Quaternion(), tip = new THREE.Quaternion();
+    // 太陽直下点が sun0 の向きに来て、自転軸はできるだけ立つように置く
+    const base = new THREE.Quaternion(), turn = new THREE.Quaternion(), tip = new THREE.Quaternion();
     const Y = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(), side = new THREE.Vector3(), axis = new THREE.Vector3(), eq = new THREE.Vector3();
     let stamp = 0;
     function solve(date) {
         const s = subsolar(date);
-        side.crossVectors(Y, sun).normalize();
-        axis.copy(sun).applyAxisAngle(side, -(90 - s.lat) * DEG).normalize();
-        eq.copy(sun).addScaledVector(axis, -sun.dot(axis)).normalize(); // 太陽の子午線と赤道の交点
-        const a = geoDir(0, s.lon), b = Y.clone().cross(a);
+        side.crossVectors(Y, sun0).normalize();
+        axis.copy(sun0).applyAxisAngle(side, -(90 - s.lat) * DEG).normalize();
+        eq.copy(sun0).addScaledVector(axis, -sun0.dot(axis)).normalize(); // 太陽の子午線と赤道の交点
+        const a = geoDir(0, s.lon);
         const from = new THREE.Matrix4().makeBasis(a, Y, a.clone().cross(Y)), to = new THREE.Matrix4().makeBasis(eq, axis, eq.clone().cross(axis));
-        void b;
         base.setFromRotationMatrix(to.multiply(from.transpose()));
     }
-    // 手で回したぶん（離すと惰性で回り、しばらくすると「いま」に戻る）
+    // 手で回したぶん。離すと惰性で回って止まる。別の場面へ移ると、もとの向きに戻る
     const user = { yaw: reduce ? 0 : -2.6, pitch: 0, vy: 0, vp: 0, hold: false, idle: 99 };
+    let touched = false;
 
     return {
-        group, globe, uniforms, surface, user, ready,
+        group, globe, uniforms, surface, user, ready, turn,
         update(dt, away) {
             if (performance.now() - stamp > 20000 || !stamp) { stamp = performance.now() || 1; solve(new Date()); }
-            if (!user.hold) {
+            if (user.hold) touched = true;
+            else {
+                if (away) touched = false;
                 user.yaw += user.vy * dt; user.pitch += user.vp * dt;
                 const f = Math.exp(-dt * 1.6);
                 user.vy *= f; user.vp *= f;
                 user.idle += dt;
-                if (away || user.idle > 7) {
+                if (!touched) {
                     user.yaw = Math.atan2(Math.sin(user.yaw), Math.cos(user.yaw));
                     const k = reduce ? 1 : 1 - Math.exp(-dt * (away ? 3 : 1.15));
                     user.yaw += -user.yaw * k; user.pitch += -user.pitch * k;
                 }
             }
             user.pitch = Math.min(1.2, Math.max(-1.2, user.pitch));
-            globe.quaternion.copy(base).multiply(spin.setFromAxisAngle(Y, user.yaw));
-            globe.quaternion.premultiply(tip.setFromAxisAngle(X.set(Math.cos(28 * DEG), 0, Math.sin(28 * DEG)), user.pitch));
+            turn.setFromAxisAngle(axis, user.yaw).premultiply(tip.setFromAxisAngle(X.set(Math.cos(28 * DEG), 0, Math.sin(28 * DEG)), user.pitch));
+            globe.quaternion.copy(turn).multiply(base);
+            sun.copy(sun0).applyQuaternion(turn);
         },
         /** 緯度経度の地点の、いまのワールド座標での向き */
         dirOf(lat = MATSUMOTO.lat, lon = MATSUMOTO.lon, out = new THREE.Vector3()) {

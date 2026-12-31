@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { lst, nightOf, altAz, sunAltitude, sun as sunPos } from './astro.js';
 import { SKY_R, M45, eqDir } from './starfield.js';
+import { createMotion, canMove } from './motion.js';
 
 const DEG = Math.PI / 180;
 const JST = 9 * 3600000;
@@ -60,7 +61,7 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         const pos = [], top = [], idx = [], R = SKY_R * 0.9, N = ridge.length;
         for (let i = 0; i <= N; i++) {
             const az = i / N * 360 * DEG, a = ridge[i % N] * DEG;
-            for (const [alt, t] of [[a, 1], [0, 0.4], [-0.35, 0], [-1.3, 0]]) {
+            for (const [alt, t] of [[a, 1], [0, 0.4], [-0.35, 0], [-1.57, 0]]) {
                 pos.push(Math.sin(az) * Math.cos(alt) * R, Math.sin(alt) * R, -Math.cos(az) * Math.cos(alt) * R);
                 top.push(t);
             }
@@ -91,6 +92,8 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
             <div><h2>松本の空</h2><p class="obs__time"></p></div>
             <div class="obs__exit"><button type="button" class="tool" data-act="close">とじる</button></div>
         </header>
+        <p class="obs__tip" aria-live="polite"></p>
+        <i class="obs__guide" aria-hidden="true" hidden></i>
         <p class="obs__info" aria-live="polite"></p>
         <div class="obs__dock">
             <label class="obs__night"><span data-t="set"></span><input type="range" min="0" max="1000" step="1" aria-label="時刻"><span data-t="rise"></span></label>
@@ -98,6 +101,7 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
                 <div class="seg" role="group" aria-label="日付">
                     <button type="button" data-season="今夜">今夜</button>${Object.keys(SEASONS).map((s) => `<button type="button" data-season="${s}">${s}</button>`).join('')}
                 </div>
+                ${canMove() ? '<button type="button" class="tool" data-act="move" aria-pressed="false">空にかざす</button>' : ''}
                 <select class="tool" aria-label="天体をさがす"><option value="">さがす</option></select>
                 <button type="button" class="tool" data-act="lines" aria-pressed="true">星座線</button>
                 <button type="button" class="tool" data-act="bino" aria-pressed="false">双眼鏡 7×50</button>
@@ -106,10 +110,11 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         </div>`;
     document.body.append(el);
     const $ = (s) => el.querySelector(s);
-    const view = $('.obs__view'), labels = $('.obs__labels'), ring = $('.obs__ring'), info = $('.obs__info'), range = $('input'), select = $('select');
+    const view = $('.obs__view'), labels = $('.obs__labels'), ring = $('.obs__ring'), info = $('.obs__info'), range = $('input'), select = $('select'), tip = $('.obs__tip'), guide = $('.obs__guide');
 
     // ---------- 状態 ----------
-    const S = { on: false, date: new Date(), night: null, season: '今夜', az: 180, alt: 35, fov: WIDE, wantFov: WIDE, vaz: 0, valt: 0, target: null, lines: true, bino: false, picked: null, dirty: true, theta: 0 };
+    const S = { on: false, date: new Date(), night: null, season: '今夜', az: 180, alt: 35, fov: WIDE, wantFov: WIDE, vaz: 0, valt: 0, target: null, lines: true, bino: false, picked: null, dirty: true, theta: 0, move: false, trim: 0, live: false, guide: null };
+    const motion = createMotion();
     let built = false, last = null, opener = null;
 
     const jst = (d) => new Date(d.getTime() + JST);
@@ -141,6 +146,7 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         S.season = name;
         el.querySelectorAll('[data-season]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.season === name));
         const now = new Date();
+        S.live = false;
         if (name === '今夜') {
             const n = nightOf(now);
             // 昼間に開いたら、その晩のとっぷり暮れたころを見せる
@@ -172,8 +178,8 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         select.value = '';
     }
 
-    function look(az, alt) { S.vaz = S.valt = 0; if (reduce || !S.on) { S.az = az; S.alt = alt; S.target = null; } else S.target = { az, alt }; S.dirty = true; }
-    function lookAtEq(ra, dec) { const h = altAz({ ra, dec }, S.theta); look(h.az, h.alt); }
+    function look(az, alt) { if (S.move) return; S.vaz = S.valt = 0; if (reduce || !S.on) { S.az = az; S.alt = alt; S.target = null; } else S.target = { az, alt }; S.dirty = true; }
+    function lookAtEq(ra, dec) { if (S.move) { S.guide = eqDir(ra, dec); S.dirty = true; return; } const h = altAz({ ra, dec }, S.theta); look(h.az, h.alt); }
 
     // ---------- 名札 ----------
     const pool = [];
@@ -224,7 +230,18 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
             ring.hidden = !p;
             if (p) ring.style.transform = `translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px) translate(-50%, -50%)`;
         } else ring.hidden = true;
+        // かざしているときに「さがす」と、画面の外にある相手のほうへ矢印を出す
+        guide.hidden = !S.guide;
+        if (S.guide) {
+            v.copy(S.guide).applyQuaternion(starfield.group.quaternion).applyQuaternion(inv.copy(camera.quaternion).invert());
+            const off = v.angleTo(FWD) / DEG;
+            if (off < S.fov * 0.16) { S.guide = null; guide.hidden = true; } else {
+                const a = Math.atan2(v.x, v.y), R = Math.min(innerWidth, innerHeight) * 0.36;
+                guide.style.transform = `translate(${(innerWidth / 2 + Math.sin(a) * R).toFixed(1)}px, ${(innerHeight / 2 - Math.cos(a) * R).toFixed(1)}px) translate(-50%, -50%) rotate(${a.toFixed(3)}rad)`;
+            }
+        }
     }
+    const FWD = new THREE.Vector3(0, 0, -1), inv = new THREE.Quaternion();
 
     // タップした星の名前・明るさ・方角
     function pick(p) {
@@ -284,6 +301,7 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         const k = S.fov / innerHeight, dt = Math.max(8, e.timeStamp - lastT) / 1000;
         lastT = e.timeStamp;
         const daz = -dx * k / Math.max(0.25, Math.cos(S.alt * DEG)), dalt = dy * k;
+        if (S.move) { S.trim += daz; S.dirty = true; return; } // かざしているあいだは、方角のずれを手で合わせる
         S.az += daz; S.alt += dalt;
         S.vaz = S.vaz * 0.6 + daz / dt * 0.4; S.valt = S.valt * 0.6 + dalt / dt * 0.4;
         S.dirty = true;
@@ -304,7 +322,7 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         else if (e.key === '-' && !S.bino) S.wantFov = clamp(S.wantFov / 0.85, 8, 80);
         else if (e.key === 'Enter' || e.key === ' ') { pickAt(innerWidth / 2, innerHeight / 2); e.preventDefault(); }
     });
-    range.addEventListener('input', () => { setDate(new Date(S.night.set.getTime() + (S.night.rise - S.night.set) * range.value / 1000)); });
+    range.addEventListener('input', () => { S.live = false; setDate(new Date(S.night.set.getTime() + (S.night.rise - S.night.set) * range.value / 1000)); });
     range.addEventListener('change', fillTargets);
     select.addEventListener('change', () => {
         const o = select.selectedOptions[0];
@@ -324,6 +342,40 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         if (on && S.picked && S.picked.dir) { const w = tmp.copy(S.picked.dir).applyQuaternion(starfield.group.quaternion); look((Math.atan2(w.x, -w.z) / DEG + 360) % 360, Math.asin(w.y) / DEG); }
         S.dirty = true;
     }
+    // ---------- 空にかざす（スマホの向きに合わせる） ----------
+    let tipTimer = 0;
+    function say(text, ms = 9000) {
+        tip.textContent = text;
+        el.classList.toggle('has-tip', !!text);
+        clearTimeout(tipTimer);
+        if (text && ms) tipTimer = setTimeout(() => el.classList.remove('has-tip'), ms);
+    }
+    function follow() {
+        // 夜なら、いまの時刻の空にそろえて進める
+        const now = new Date();
+        if (now > S.night.set && now < S.night.rise) { range.value = Math.round((now - S.night.set) / (S.night.rise - S.night.set) * 1000); setDate(now); return true; }
+        return false;
+    }
+    let moveSince = 0, warned = false, tick = 0;
+    function setMove(on) {
+        const b = $('[data-act="move"]');
+        if (!on) {
+            const was = S.move;
+            S.move = S.live = false; S.guide = null;
+            motion.stop();
+            b?.setAttribute('aria-pressed', false);
+            if (was) { say(''); S.vaz = S.valt = 0; S.target = null; S.dirty = true; }
+            return;
+        }
+        motion.start().then((ok) => {
+            if (!S.on) { motion.stop(); return; }
+            if (!ok) { say('向きのセンサーが許可されなかったので、かざして見られません。ページを開き直すと、もう一度えらべます。'); return; }
+            S.move = true; S.trim = 0; S.target = null; S.vaz = S.valt = 0; warned = false; moveSince = performance.now();
+            b.setAttribute('aria-pressed', true);
+            if (S.season === '今夜') S.live = follow();
+            say(`スマホを空に向けてください。ずれていたら、横になぞると方角を合わせられます。${S.season === '今夜' && !S.live ? 'まだ明るいので、出ているのは今夜の空です。' : ''}`);
+        }).catch(() => say('この端末では、向きを読み取れませんでした。'));
+    }
     // 視野円の直径（画面の短いほうの 82%）が 7.1° になる画角
     const binoFov = () => 2 * Math.atan(Math.tan(BINO / 2 * DEG) * innerHeight / (Math.min(innerWidth, innerHeight) * 0.82)) / DEG;
     el.addEventListener('click', (e) => {
@@ -331,6 +383,7 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         if (!b) return;
         if (b.dataset.season) setSeason(b.dataset.season);
         else if (b.dataset.act === 'close') close();
+        else if (b.dataset.act === 'move') setMove(!S.move);
         else if (b.dataset.act === 'bino') setBino(!S.bino);
         else if (b.dataset.act === 'lines') { S.lines = !S.lines; b.setAttribute('aria-pressed', S.lines); S.dirty = true; }
     });
@@ -376,6 +429,7 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         if (!S.on) return;
         fade(() => {
             S.on = false;
+            setMove(false);
             setBino(false);
             pick(null);
             root.visible = false;
@@ -399,7 +453,12 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
         get active() { return S.on; },
         resize() { if (S.bino) S.wantFov = S.fov = binoFov(); S.dirty = true; },
         update(dt) {
-            if (S.target) {
+            if (S.move) {
+                const wait = performance.now() - moveSince;
+                if (!motion.seen) { if (wait > 2500) { setMove(false); say('この端末では、向きを読み取れませんでした。'); } }
+                else if (!motion.hasNorth && !warned && wait > 4000) { warned = true; say('方角を読み取れません。いちど画面を上に向けて寝かせるか、横になぞって合わせてください。', 12000); }
+                if (S.live && (tick += dt) > 5) { tick = 0; S.live = follow(); }
+            } else if (S.target) {
                 const k = 1 - Math.exp(-dt * 4), d = ((S.target.az - S.az + 540) % 360) - 180, e = S.target.alt - S.alt;
                 S.az += d * k; S.alt += e * k; S.dirty = true;
                 if (Math.abs(d) + Math.abs(e) < 0.01) S.target = null;
@@ -415,7 +474,13 @@ export function createObserve({ camera, starfield, reduce, onChange }) {
             camera.fov = S.fov;
             camera.position.set(0, 0, 0);
             camera.up.set(0, 1, 0);
-            camera.lookAt(horDir(S.az, S.alt));
+            if (S.move && motion.seen) {
+                inv.copy(camera.quaternion);
+                motion.read(camera.quaternion, dt, S.trim);
+                if (inv.angleTo(camera.quaternion) > 0.0004) S.dirty = true;
+                v.copy(FWD).applyQuaternion(camera.quaternion);
+                S.az = (Math.atan2(v.x, -v.z) / DEG + 360) % 360; S.alt = Math.asin(clamp(v.y, -1, 1)) / DEG;
+            } else camera.lookAt(horDir(S.az, S.alt));
             camera.updateProjectionMatrix();
             camera.updateMatrixWorld();
             // 拡大するほど暗い星まで見える。薄明のあいだは星が減る
