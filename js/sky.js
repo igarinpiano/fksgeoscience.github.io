@@ -143,17 +143,19 @@ function start() {
 
     // ---------- 星空（カメラに追従＝無限遠） ----------
     const sky = new THREE.Group();
+    const heavens = new THREE.Group(); // 星と太陽。地球を手で回すと、いっしょに回る
     const world = new THREE.Group();
     scene.add(sky, world);
+    sky.add(heavens);
     const glowTex = makeGlowTexture();
     const starfield = createStarfield({ uTime, reduce });
     starfield.orientTour(M45_DIR, 0.5);
     starfield.setGlow(0.13, 0);
     starfield.uniforms.uDeep.value = 0.9;
-    sky.add(starfield.group);
+    heavens.add(starfield.group);
     const sunGlow = sprite(glowTex, new THREE.Color(3.4, 3.0, 2.4), 230);
     sunGlow.position.copy(EARTH_SUN).multiplyScalar(880);
-    sky.add(sunGlow);
+    heavens.add(sunGlow);
     const meteors = makeMeteors(sky);
 
     // ---------- 天体と模型 ----------
@@ -403,6 +405,7 @@ function start() {
         if (observe.active) {
             observe.update(dt);
             sky.position.set(0, 0, 0);
+            heavens.quaternion.identity();
             if (!reduce) meteors.update(dt, camera);
             composer.render(dt);
             pace(raw);
@@ -446,6 +449,7 @@ function start() {
         sky.position.copy(camera.position);
         const station = SHOTS[focus]?.c === 'dome' ? 'dome' : home[SHOTS[focus]?.c] || (SHOTS[focus]?.sky ? 'm45' : 'earth');
         planet.update(dt, SHOTS[focus]?.limb || station !== 'earth');
+        heavens.quaternion.copy(planet.turn);
         planet.uniforms.uNear.value = clamp(1 - (camera.position.length() - EARTH_R - 2) / 9, 0, 1);
         spinRigs(dt, station);
         for (const fn of tickers) fn(t, dt);
