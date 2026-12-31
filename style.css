@@ -513,8 +513,10 @@ select.tool option, select.tool optgroup{ background: #0a1022; color: #fff; }
 .tools{ position: fixed; z-index: 49; top: clamp(.9rem, 1.9vw, 1.5rem); right: var(--pad); display: flex; gap: .5rem; }
 .tool--red::before{ content: ""; display: inline-block; width: .62em; height: .62em; margin-right: .5em; border-radius: 50%; background: #ff3b2e; }
 
-/* 赤色灯：画面全体を赤い光だけにする */
-html.is-red::after{ content: ""; position: fixed; inset: 0; z-index: 2147483000; pointer-events: none; background: #ff2a12; mix-blend-mode: multiply; }
+/* 赤色灯：画面全体を赤い光だけにする。
+   iOS ではツールバーの下にもページが透けるので、画面の上下へはみ出させて覆う。地の色も青を抜く */
+html.is-red, .is-red body{ background: #060100; }
+html.is-red::after{ content: ""; position: fixed; inset: -50vh 0; z-index: 2147483000; pointer-events: none; background: #ff2a12; mix-blend-mode: multiply; }
 
 /* ---------- 3Dの展示物：引出線と操作盤 ---------- */
 
